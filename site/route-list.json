@@ -20,5 +20,6 @@
   "passport-photo-maker",
   "pdf-page-numbers",
   "qr-code-generator",
-  "date-converter"
+  "date-converter",
+  "photo-collage-maker"
 ]

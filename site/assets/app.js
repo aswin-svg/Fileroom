@@ -223,6 +223,7 @@ function createUploader(cfg) {
     transferable = parts.map(({ blob, name }) => new File([blob], name, { type: blob.type }));
     const destinations = TOOLS.filter(tool =>
       tool.accept && !tool.comingSoon && tool.id !== cfg.id && transferable.length > 0 && (tool.multiple || transferable.length === 1) &&
+      (!tool.maxFiles || transferable.length <= tool.maxFiles) &&
       transferable.every(file => matches(file, tool.accept) && file.size <= fileLimit(file)));
     textResult.hidden = busy || !result?.text;
     extracted.value = result?.text || "";
@@ -243,6 +244,10 @@ function createUploader(cfg) {
       else ok.push(file);
     }
     if (!cfg.multiple && ok.length > 1) messages.push("Only " + ok[0].name + " was added. This tool uses one file at a time.");
+    if (cfg.maxFiles && ok.length > cfg.maxFiles - files.length) {
+      ok.splice(cfg.maxFiles - files.length);
+      messages.push("This tool supports up to " + cfg.maxFiles + " photos.");
+    }
     warn(messages.join(" "));
     if (!ok.length) return false;
     result = null; setProgress(0);
@@ -286,6 +291,12 @@ function createUploader(cfg) {
 
   optsEl.addEventListener("fileroom-edit", () => {
     if (!busy && result) touch();
+  });
+  optsEl.addEventListener("fileroom-swap", event => {
+    const [from, to] = event.detail;
+    if (busy || !cfg.reorder || from === to || !files[from] || !files[to]) return;
+    [files[from], files[to]] = [files[to], files[from]];
+    touch();
   });
   input.addEventListener("change", () => { addFiles(input.files); input.value = ""; });
   zone.addEventListener("dragover",  e => { e.preventDefault(); if (!busy) zone.classList.add("over"); });
@@ -2317,7 +2328,211 @@ async function addPageNumbers([file], progress) {
     summary: pages.length === 1 ? "1 page numbered" : pages.length + " pages numbered" };
 }
 
+const collageUI = { files: [], photos: new Map() };
+
+function collageOptions() {
+  const select = values => h("select", { class: "field" }, values.map(([value, label]) => opt(value, label)));
+  collageUI.layout = select([["grid", "Even grid"], ["row", "Side by side"], ["column", "Stacked"], ["feature", "Large first photo"]]);
+  collageUI.shape = select([["rectangle", "Rectangle"], ["round", "Rounded"], ["circle", "Circle"], ["diamond", "Diamond"], ["heart", "Heart"]]);
+  collageUI.ratio = select([["square", "Square (1:1)"], ["portrait", "Portrait (4:5)"], ["landscape", "Wide (16:9)"]]);
+  collageUI.format = select([["image/png", "PNG (lossless)"], ["image/jpeg", "JPG (high quality)"]]);
+  collageUI.resolution = select([["1600", "1600 px"], ["3200", "3200 px"], ["4800", "4800 px"]]);
+  collageUI.spacing = h("input", { type: "range", min: "0", max: "6", step: "0.5", value: "2" });
+  collageUI.background = h("input", { type: "color", value: "#ffffff" });
+  collageUI.dragMode = select([["frame", "Reframe within a cell"], ["swap", "Swap two photos"]]);
+  collageUI.canvas = h("canvas", { class: "collage-preview", hidden: "", role: "img", "aria-label": "Photo collage preview" });
+  collageUI.info = h("p", { class: "fine editor-info", role: "status" });
+  const reset = h("button", { type: "button", class: "mini", onclick: () => {
+    for (const photo of collageUI.photos.values()) photo.x = photo.y = 0.5;
+    refreshCollagePreview();
+    edited(reset);
+  } }, "Center all photos");
+  enableCollageDrag();
+  return h("div", { class: "opt-stack", oninput: event => {
+    if (event.target === collageUI.dragMode) return;
+    refreshCollagePreview();
+    edited(event.target);
+  } }, h("p", { class: "fine" }, "Add 2–6 photos. Use the preview to reframe or swap photos. You can also reorder them above."),
+  h("div", { class: "collage-settings" },
+    h("label", {}, "Layout", collageUI.layout), h("label", {}, "Frame shape", collageUI.shape),
+    h("label", {}, "Aspect ratio", collageUI.ratio), h("label", {}, "Spacing", collageUI.spacing),
+    h("label", {}, "Background", collageUI.background), h("label", {}, "Drag action", collageUI.dragMode),
+    h("label", {}, "File format", collageUI.format), h("label", {}, "Output longest edge", collageUI.resolution)),
+  h("div", { class: "editor-actions" }, reset), collageUI.info, collageUI.canvas);
+}
+
+function collageSize(edge) {
+  if (collageUI.ratio.value === "portrait") return [Math.round(edge * 4 / 5), edge];
+  if (collageUI.ratio.value === "landscape") return [edge, Math.round(edge * 9 / 16)];
+  return [edge, edge];
+}
+
+function collageCells(count, width, height) {
+  const gap = Math.min(width, height) * collageUI.spacing.valueAsNumber / 100;
+  const w = width - 2 * gap, h = height - 2 * gap;
+  const row = (length, x, y, availableWidth, cellHeight) => {
+    const cellWidth = (availableWidth - gap * (length - 1)) / length;
+    return Array.from({ length }, (_, i) => [x + i * (cellWidth + gap), y, cellWidth, cellHeight]);
+  };
+  const layout = collageUI.layout.value;
+  if (count === 1 || layout === "row") return row(count, gap, gap, w, h);
+  if (layout === "feature") {
+    const firstWidth = (w - gap) * 0.6, side = w - gap - firstWidth;
+    const columns = count > 4 ? 2 : 1;
+    const rows = Math.ceil((count - 1) / columns), cellHeight = (h - gap * (rows - 1)) / rows;
+    return [[gap, gap, firstWidth, h], ...Array.from({ length: rows }, (_, i) =>
+      row(Math.min(columns, count - 1 - i * columns), firstWidth + 2 * gap, gap + i * (cellHeight + gap), side, cellHeight)).flat()];
+  }
+  const columns = layout === "column" ? 1 : (count > 4 ? 3 : 2);
+  const rows = Math.ceil(count / columns), cellHeight = (h - gap * (rows - 1)) / rows;
+  return Array.from({ length: rows }, (_, i) =>
+    row(Math.min(columns, count - i * columns), gap, gap + i * (cellHeight + gap), w, cellHeight)).flat();
+}
+
+function collageFrame([x, y, width, height]) {
+  const shape = collageUI.shape.value;
+  if (!["circle", "diamond", "heart"].includes(shape)) return [x, y, width, height];
+  const size = Math.min(width, height);
+  return [x + (width - size) / 2, y + (height - size) / 2, size, size];
+}
+
+function drawCollagePhoto(ctx, image, photo, cell) {
+  const [x, y, width, height] = collageFrame(cell);
+  const shape = collageUI.shape.value;
+  ctx.save();
+  ctx.beginPath();
+  if (shape === "circle") ctx.arc(x + width / 2, y + height / 2, width / 2, 0, Math.PI * 2);
+  else if (shape === "round") ctx.roundRect(x, y, width, height, Math.min(width, height) * 0.12);
+  else if (shape === "diamond") {
+    ctx.moveTo(x + width / 2, y); ctx.lineTo(x + width, y + height / 2);
+    ctx.lineTo(x + width / 2, y + height); ctx.lineTo(x, y + height / 2); ctx.closePath();
+  } else if (shape === "heart") {
+    ctx.moveTo(x + width / 2, y + height * 0.94);
+    ctx.bezierCurveTo(x + width * 0.12, y + height * 0.63, x, y + height * 0.43, x, y + height * 0.29);
+    ctx.bezierCurveTo(x, y + height * 0.04, x + width * 0.33, y, x + width / 2, y + height * 0.24);
+    ctx.bezierCurveTo(x + width * 0.67, y, x + width, y + height * 0.04, x + width, y + height * 0.29);
+    ctx.bezierCurveTo(x + width, y + height * 0.43, x + width * 0.88, y + height * 0.63, x + width / 2, y + height * 0.94);
+  } else ctx.rect(x, y, width, height);
+  ctx.clip();
+  const scale = Math.max(width / image.width, height / image.height);
+  const sourceWidth = width / scale, sourceHeight = height / scale;
+  ctx.drawImage(image, (image.width - sourceWidth) * photo.x, (image.height - sourceHeight) * photo.y,
+    sourceWidth, sourceHeight, x, y, width, height);
+  ctx.restore();
+}
+
+function startCollageCanvas(canvas, edge) {
+  [canvas.width, canvas.height] = collageSize(edge);
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingQuality = "high";
+  ctx.fillStyle = collageUI.background.value;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  return ctx;
+}
+
+function refreshCollagePreview() {
+  const { canvas, files, photos } = collageUI;
+  canvas.hidden = !files.length;
+  if (canvas.hidden) return;
+  const ctx = startCollageCanvas(canvas, 600);
+  const cells = collageCells(files.length, canvas.width, canvas.height);
+  files.forEach((file, index) => {
+    const photo = photos.get(file);
+    if (photo?.bitmap) drawCollagePhoto(ctx, photo.bitmap, photo, cells[index]);
+  });
+}
+
+async function collageOnFiles(files) {
+  if (files.length === collageUI.files.length && files.every((file, i) => file === collageUI.files[i])) return;
+  const current = collageUI.files = files.slice();
+  const photos = collageUI.photos;
+  for (const [file, photo] of photos) {
+    if (!current.includes(file)) { photo.bitmap?.close(); photos.delete(file); }
+  }
+  refreshCollagePreview();
+  collageUI.info.textContent = current.length === 1 ? "Add one more photo to export a collage." : "";
+  for (const file of current) {
+    if (photos.has(file)) continue;
+    if (!collageUI.files.includes(file)) continue;
+    const photo = { x: 0.5, y: 0.5 };
+    photos.set(file, photo);
+    let image;
+    try {
+      image = await loadImage(file);
+      const ratio = Math.min(1, 600 / Math.max(image.width, image.height));
+      const bitmap = await createImageBitmap(image, {
+        resizeWidth: Math.max(1, Math.round(image.width * ratio)),
+        resizeHeight: Math.max(1, Math.round(image.height * ratio)), resizeQuality: "high"
+      });
+      if (photos.get(file) !== photo) bitmap.close();
+      else { photo.bitmap = bitmap; refreshCollagePreview(); }
+    } catch (error) {
+      if (photos.get(file) === photo) collageUI.info.textContent = error.message;
+    } finally { image?.close(); }
+  }
+}
+
+function enableCollageDrag() {
+  const canvas = collageUI.canvas;
+  let drag;
+  const findCell = event => {
+    const [x, y] = pointerFraction(event, canvas);
+    return collageCells(collageUI.files.length, canvas.width, canvas.height).findIndex(cell => {
+      const [left, top, width, height] = collageFrame(cell);
+      return x * canvas.width >= left && x * canvas.width <= left + width && y * canvas.height >= top && y * canvas.height <= top + height;
+    });
+  };
+  canvas.addEventListener("pointerdown", event => {
+    if (!event.isPrimary || event.button !== 0 || canvas.closest('[aria-busy="true"]')) return;
+    const index = findCell(event), photo = collageUI.photos.get(collageUI.files[index]);
+    if (!photo?.bitmap) return;
+    const [, , width, height] = collageFrame(collageCells(collageUI.files.length, canvas.width, canvas.height)[index]);
+    const scale = Math.max(width / photo.bitmap.width, height / photo.bitmap.height);
+    const bounds = canvas.getBoundingClientRect();
+    drag = { id: event.pointerId, index, photo, x: event.clientX, y: event.clientY, startX: photo.x, startY: photo.y,
+      travelX: (photo.bitmap.width * scale - width) * bounds.width / canvas.width,
+      travelY: (photo.bitmap.height * scale - height) * bounds.height / canvas.height };
+    canvas.setPointerCapture(event.pointerId);
+  });
+  canvas.addEventListener("pointermove", event => {
+    if (event.pointerId !== drag?.id || collageUI.dragMode.value !== "frame") return;
+    if (drag.travelX > 1) drag.photo.x = clamp(drag.startX - (event.clientX - drag.x) / drag.travelX, 0, 1);
+    if (drag.travelY > 1) drag.photo.y = clamp(drag.startY - (event.clientY - drag.y) / drag.travelY, 0, 1);
+    refreshCollagePreview();
+    edited(canvas);
+  });
+  canvas.addEventListener("pointerup", event => {
+    if (event.pointerId === drag?.id && collageUI.dragMode.value === "swap") {
+      canvas.dispatchEvent(new CustomEvent("fileroom-swap", { bubbles: true, detail: [drag.index, findCell(event)] }));
+    }
+  });
+  canvas.addEventListener("lostpointercapture", () => { drag = null; });
+}
+
+async function makeCollage(files, progress) {
+  if (files.length < 2) throw new Error("Add at least two photos to make a collage");
+  const canvas = document.createElement("canvas");
+  try {
+    const ctx = startCollageCanvas(canvas, collageUI.resolution.valueAsNumber || Number(collageUI.resolution.value));
+    const cells = collageCells(files.length, canvas.width, canvas.height);
+    for (const [index, file] of files.entries()) {
+      const image = await loadImage(file);
+      try { drawCollagePhoto(ctx, image, collageUI.photos.get(file) || { x: 0.5, y: 0.5 }, cells[index]); }
+      finally { image.close(); }
+      progress(90 * (index + 1) / files.length);
+    }
+    const type = collageUI.format.value;
+    return { blob: await toBlob(canvas, type, 0.98), filename: "fileroom-collage." + extOf(type),
+      summary: canvas.width + " × " + canvas.height + " pixels" };
+  } finally { releaseCanvas(canvas); }
+}
+
 const TOOLS = [
+  { id: "photo-collage-maker", title: "Photo Collage Maker", group: "img",
+    blurb: "Combine 2–6 photos in a grid with shaped frames and high-resolution downloads.",
+    accept: IMG_ACCEPT, multiple: true, maxFiles: 6, reorder: true, options: collageOptions,
+    onFiles: collageOnFiles, action: "Create collage", process: makeCollage },
+
   { id: "passport-photo-maker", title: "Passport Size Photo Maker", group: "utility",
     blurb: "Make a 35 × 45 mm photo or a printable A4 sheet with 30 copies.",
     accept: IMG_ACCEPT, multiple: false, options: passportOptions, onFiles: passportOnFiles, action: "Create photo", process: makePassportPhoto },
@@ -2406,6 +2621,7 @@ const TOOLS = [
    ===================================================================== */
 function buildHome() {
   const searchTerms = {
+    "photo-collage-maker": "collage grid side by side combine photos picture heart circle frames",
     "passport-photo-maker": "id visa crop print photo size millimeters headshot",
     "pdf-page-numbers": "number pages pagination footer header folio skip cover",
     "qr-code-generator": "qr qrcode barcode link url",
@@ -2503,6 +2719,10 @@ function buildTool(t) {
    SEO: per-route title, description, how-to text, FAQ and FAQ structured data
    ===================================================================== */
 const SEO = {
+ "photo-collage-maker": {
+  title: "Free Photo Collage Maker | Fileroom",
+  desc: "Make a photo collage with 2–6 photos, grid layouts, shaped frames and high-resolution JPG or PNG downloads."
+ },
  "passport-photo-maker": {
   title: "Passport Size Photo Maker | Fileroom",
   desc: "Frame a 35 × 45 mm passport-size photo and download a PNG or an A4 sheet with 30 copies."
@@ -2812,6 +3032,7 @@ function setSeo(id) {
    POLISH: icons, badges, toasts, copy-link
    ===================================================================== */
 const ICONS = {
+  "photo-collage-maker": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18m0-9h9m-14 4 2-3 3 3"/><circle cx="7.5" cy="8" r="1"/>',
   "passport-photo-maker": '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M5 16a4 4 0 0 1 8 0m2-6h3m-3 4h3"/>',
   "pdf-page-numbers": '<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM13 2v7h7m-9 4-1 6m5-6-1 6m-5-4h8m-9 2h8"/>',
   "qr-code-generator": '<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM21 14v7h-4"/>',

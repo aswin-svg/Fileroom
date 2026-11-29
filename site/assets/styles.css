@@ -325,3 +325,7 @@ html:has(.mobile-menu[open]){overflow:hidden}
 .utility-form .field{width:100%}
 .utility-form label{display:grid;gap:6px;font-weight:600}
 .qr-preview{display:block;width:min(100%,320px);height:auto;image-rendering:pixelated;border:1px solid var(--line);border-radius:10px;background:#fff}
+.collage-settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:12px}
+.collage-settings label{display:grid;gap:4px}
+.collage-preview{display:block;width:min(100%,600px);height:auto;border:1px solid var(--line);border-radius:10px;touch-action:none;cursor:grab}
+.collage-preview:active{cursor:grabbing}
