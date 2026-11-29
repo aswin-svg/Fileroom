@@ -2328,11 +2328,42 @@ async function addPageNumbers([file], progress) {
     summary: pages.length === 1 ? "1 page numbered" : pages.length + " pages numbered" };
 }
 
-const collageUI = { files: [], photos: new Map() };
+const collageUI = { files: [], photos: new Map(), layout: "grid" };
+
+function collageLayoutPicker() {
+  const layouts = [["grid", "Even grid"], ["row", "Side by side"], ["column", "Stacked"], ["feature", "Large first photo"]];
+  collageUI.layoutTiles = layouts.map(([id, label]) => {
+    const art = h("span", { class: "collage-layout-art", "aria-hidden": "true" });
+    const button = h("button", { class: "collage-layout", type: "button", "aria-pressed": String(id === collageUI.layout), onclick: () => {
+      collageUI.layout = id;
+      for (const choice of collageUI.layoutTiles) choice.button.setAttribute("aria-pressed", String(choice.id === id));
+      refreshCollagePreview();
+      edited(button);
+    } }, art, label);
+    return { id, art, button };
+  });
+  refreshCollageLayoutPicker();
+  return h("div", { class: "opt-stack" }, h("strong", {}, "Grid layout"),
+    h("div", { class: "collage-layouts", role: "group", "aria-label": "Grid layout" }, collageUI.layoutTiles.map(({ button }) => button)));
+}
+
+function refreshCollageLayoutPicker() {
+  const count = Math.max(2, collageUI.files.length || 4);
+  for (const { id, art } of collageUI.layoutTiles) {
+    art.replaceChildren(...collageCells(count, 100, 70, id, 4).map(([x, y, width, height]) => {
+      const tile = h("span");
+      tile.style.left = x + "%";
+      tile.style.top = (100 * y / 70) + "%";
+      tile.style.width = width + "%";
+      tile.style.height = (100 * height / 70) + "%";
+      return tile;
+    }));
+  }
+}
 
 function collageOptions() {
   const select = values => h("select", { class: "field" }, values.map(([value, label]) => opt(value, label)));
-  collageUI.layout = select([["grid", "Even grid"], ["row", "Side by side"], ["column", "Stacked"], ["feature", "Large first photo"]]);
+  const layouts = collageLayoutPicker();
   collageUI.shape = select([["rectangle", "Rectangle"], ["round", "Rounded"], ["circle", "Circle"], ["diamond", "Diamond"], ["heart", "Heart"]]);
   collageUI.ratio = select([["square", "Square (1:1)"], ["portrait", "Portrait (4:5)"], ["landscape", "Wide (16:9)"]]);
   collageUI.format = select([["image/png", "PNG (lossless)"], ["image/jpeg", "JPG (high quality)"]]);
@@ -2353,8 +2384,8 @@ function collageOptions() {
     refreshCollagePreview();
     edited(event.target);
   } }, h("p", { class: "fine" }, "Add 2–6 photos. Use the preview to reframe or swap photos. You can also reorder them above."),
-  h("div", { class: "collage-settings" },
-    h("label", {}, "Layout", collageUI.layout), h("label", {}, "Frame shape", collageUI.shape),
+  layouts, h("div", { class: "collage-settings" },
+    h("label", {}, "Frame shape", collageUI.shape),
     h("label", {}, "Aspect ratio", collageUI.ratio), h("label", {}, "Spacing", collageUI.spacing),
     h("label", {}, "Background", collageUI.background), h("label", {}, "Drag action", collageUI.dragMode),
     h("label", {}, "File format", collageUI.format), h("label", {}, "Output longest edge", collageUI.resolution)),
@@ -2367,14 +2398,13 @@ function collageSize(edge) {
   return [edge, edge];
 }
 
-function collageCells(count, width, height) {
-  const gap = Math.min(width, height) * collageUI.spacing.valueAsNumber / 100;
+function collageCells(count, width, height, layout = collageUI.layout, spacing = collageUI.spacing.valueAsNumber) {
+  const gap = Math.min(width, height) * spacing / 100;
   const w = width - 2 * gap, h = height - 2 * gap;
   const row = (length, x, y, availableWidth, cellHeight) => {
     const cellWidth = (availableWidth - gap * (length - 1)) / length;
     return Array.from({ length }, (_, i) => [x + i * (cellWidth + gap), y, cellWidth, cellHeight]);
   };
-  const layout = collageUI.layout.value;
   if (count === 1 || layout === "row") return row(count, gap, gap, w, h);
   if (layout === "feature") {
     const firstWidth = (w - gap) * 0.6, side = w - gap - firstWidth;
@@ -2445,6 +2475,7 @@ function refreshCollagePreview() {
 async function collageOnFiles(files) {
   if (files.length === collageUI.files.length && files.every((file, i) => file === collageUI.files[i])) return;
   const current = collageUI.files = files.slice();
+  refreshCollageLayoutPicker();
   const photos = collageUI.photos;
   for (const [file, photo] of photos) {
     if (!current.includes(file)) { photo.bitmap?.close(); photos.delete(file); }

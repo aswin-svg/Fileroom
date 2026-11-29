@@ -329,3 +329,11 @@ html:has(.mobile-menu[open]){overflow:hidden}
 .collage-settings label{display:grid;gap:4px}
 .collage-preview{display:block;width:min(100%,600px);height:auto;border:1px solid var(--line);border-radius:10px;touch-action:none;cursor:grab}
 .collage-preview:active{cursor:grabbing}
+.collage-layouts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.collage-layout{display:grid;justify-items:center;gap:6px;padding:8px 5px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);font-size:.875rem;font-weight:650;text-align:center}
+.collage-layout:hover,.collage-layout[aria-pressed="true"]{border-color:var(--focus)}
+.collage-layout[aria-pressed="true"]{background:var(--img-soft)}
+.collage-layout-art{position:relative;display:block;width:min(100%,90px);aspect-ratio:10/7;border-radius:5px;background:var(--surface-2)}
+.collage-layout-art span{position:absolute;border-radius:3px;background:var(--img);opacity:.55}
+.collage-layout[aria-pressed="true"] .collage-layout-art span{opacity:1}
+@media(max-width:560px){.collage-layouts{grid-template-columns:repeat(2,minmax(0,1fr))}}
