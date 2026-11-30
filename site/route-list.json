@@ -21,5 +21,8 @@
   "pdf-page-numbers",
   "qr-code-generator",
   "date-converter",
-  "photo-collage-maker"
+  "photo-collage-maker",
+  "heic-to-jpg",
+  "image-splitter",
+  "add-border-to-images"
 ]

@@ -96,9 +96,9 @@ function createUploader(cfg) {
 
   const input  = h("input", { type: "file", accept: cfg.accept, class: "sr", id: "f-" + cfg.id });
   if (cfg.multiple) input.multiple = true;
-  const fileTypes = cfg.accept.includes(PDF_ACCEPT)
+  const fileTypes = cfg.fileTypes || (cfg.accept.includes(PDF_ACCEPT)
     ? (cfg.accept.includes(IMG_ACCEPT) ? "PDF up to 50 MB · JPG, PNG or WebP up to 25 MB" : "PDF up to 50 MB")
-    : "JPG, PNG or WebP up to 25 MB";
+    : "JPG, PNG or WebP up to 25 MB");
   const zone   = h("label", { class: "zone", for: "f-" + cfg.id },
     iconEl(cfg.id),
     h("strong", {}, cfg.multiple ? "Choose or drop files" : "Choose or drop a file"),
@@ -2558,7 +2558,132 @@ async function makeCollage(files, progress) {
   } finally { releaseCanvas(canvas); }
 }
 
+const HEIC_ACCEPT = ".heic,.heif,image/heic,image/heif";
+let heicDecoder;
+
+function imageToolFormat(defaultFormat = "image/png") {
+  const options = defaultFormat === "image/jpeg"
+    ? [opt("image/jpeg", "JPG (high quality)"), opt("image/png", "PNG (lossless)")]
+    : [opt("image/png", "PNG (lossless)"), opt("image/jpeg", "JPG (high quality)")];
+  return h("select", { class: "field" }, options);
+}
+
+function heicOptions() {
+  heicOptions.format = imageToolFormat("image/jpeg");
+  return h("div", { class: "opt-stack", oninput: event => edited(event.target) },
+    h("label", {}, "Output format ", heicOptions.format),
+    h("p", { class: "fine" }, "Exports at the decoded photo’s original dimensions. For HEIC collections, only the primary photo is exported."));
+}
+
+async function loadHeicDecoder() {
+  if (heicDecoder) return heicDecoder;
+  const localUrl = hostedAssets ? null : URL.createObjectURL(new Blob([vendorBytes("heicDecoder")], { type: "text/javascript" }));
+  try {
+    heicDecoder = await import(localUrl || assetUrl("vendor/heic-to.mjs"));
+    return heicDecoder;
+  } finally {
+    if (localUrl) URL.revokeObjectURL(localUrl);
+  }
+}
+
+async function convertHeicPhotos(files, progress) {
+  const type = heicOptions.format.value;
+  return runBatch(files, progress, async file => {
+    let blob;
+    try {
+      const { heicTo } = await loadHeicDecoder();
+      blob = await heicTo({ blob: file, type, quality: 0.98 });
+    } catch {
+      throw new Error("Could not convert " + file.name + ". Check that it is a valid HEIC or HEIF photo.");
+    }
+    return { blob, name: stem(file) + "." + extOf(type) };
+  }, "converted-heic-photos", () => null);
+}
+
+const splitImageUI = {};
+const borderImageUI = {};
+const imageToolNumber = (min, max, value) => h("input", { class: "field", type: "number", min, max, value, required: "" });
+const imageToolSettings = (...children) => h("div", { class: "opt-stack", oninput: event => edited(event.target) }, children);
+
+function splitImageOptions() {
+  splitImageUI.rows = imageToolNumber(1, 10, 2);
+  splitImageUI.columns = imageToolNumber(1, 10, 2);
+  splitImageUI.format = imageToolFormat();
+  return imageToolSettings(
+    h("div", { class: "pixel-fields" }, h("label", {}, "Rows ", splitImageUI.rows), h("label", {}, "Columns ", splitImageUI.columns)),
+    h("label", {}, "Tile format ", splitImageUI.format),
+    h("p", { class: "fine" }, "Tiles keep the original pixels. Download them together as a ZIP."));
+}
+
+async function splitImage([file], progress) {
+  const { rows, columns, format } = splitImageUI;
+  if (!rows.validity.valid || !columns.validity.valid) throw new Error("Enter between 1 and 10 rows and columns");
+  const r = rows.valueAsNumber, c = columns.valueAsNumber;
+  if (r * c < 2) throw new Error("Choose at least two tiles");
+  await requireLibrary("JSZip");
+  const bitmap = await loadImage(file), canvas = document.createElement("canvas");
+  const type = format.value, zip = new JSZip(), parts = [];
+  try {
+    if (r > bitmap.height || c > bitmap.width) throw new Error("The grid is too large for this image’s pixel dimensions");
+    for (let row = 0; row < r; row++) {
+      for (let column = 0; column < c; column++) {
+        const x = Math.floor(column * bitmap.width / c), y = Math.floor(row * bitmap.height / r);
+        const width = Math.floor((column + 1) * bitmap.width / c) - x;
+        const height = Math.floor((row + 1) * bitmap.height / r) - y;
+        if (width * height > MAX_CANVAS_PIXELS || width > 16000 || height > 16000) throw new Error("Tiles are too large to export. Choose more rows or columns");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (type === "image/jpeg") { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, width, height); }
+        ctx.drawImage(bitmap, x, y, width, height, 0, 0, width, height);
+        const name = stem(file) + "-row-" + (row + 1) + "-col-" + (column + 1) + "." + extOf(type);
+        const blob = await toBlob(canvas, type, 0.98);
+        parts.push({ name, blob });
+        zip.file(name, blob);
+        progress(Math.round(parts.length * 90 / (r * c)));
+      }
+    }
+    return { blob: await zip.generateAsync({ type: "blob" }), parts, filename: stem(file) + "-tiles.zip", summary: parts.length + " tiles" };
+  } finally { bitmap.close(); releaseCanvas(canvas); }
+}
+
+function borderImageOptions() {
+  borderImageUI.width = imageToolNumber(1, 2000, 20);
+  borderImageUI.color = h("input", { type: "color", value: "#ffffff" });
+  borderImageUI.format = imageToolFormat();
+  return imageToolSettings(h("label", {}, "Border width on each side (px) ", borderImageUI.width),
+    h("label", {}, "Border color ", borderImageUI.color), h("label", {}, "Output format ", borderImageUI.format),
+    h("p", { class: "fine" }, "The canvas expands around the image. The original image stays at its original size."));
+}
+
+async function borderImages(files, progress) {
+  if (!borderImageUI.width.validity.valid) throw new Error("Enter a border width between 1 and 2000 pixels");
+  const border = borderImageUI.width.valueAsNumber, type = borderImageUI.format.value;
+  return runBatch(files, progress, async (file, bitmap) => {
+    const width = bitmap.width + border * 2, height = bitmap.height + border * 2;
+    if (width * height > MAX_CANVAS_PIXELS || width > 16000 || height > 16000) throw new Error("The result is too large to export. Choose a smaller border");
+    const canvas = document.createElement("canvas");
+    try {
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = borderImageUI.color.value;
+      ctx.fillRect(0, 0, width, height);
+      if (type === "image/png") ctx.clearRect(border, border, bitmap.width, bitmap.height);
+      ctx.drawImage(bitmap, border, border);
+      return { blob: await toBlob(canvas, type, 0.98), name: stem(file) + "-border." + extOf(type), note: width + " × " + height + " pixels" };
+    } finally { releaseCanvas(canvas); }
+  }, "bordered-images");
+}
+
 const TOOLS = [
+  { id: "heic-to-jpg", title: "HEIC to JPG", group: "img", blurb: "Convert HEIC and HEIF photos to full-resolution JPGs or PNGs.",
+    accept: HEIC_ACCEPT, fileTypes: "HEIC or HEIF up to 25 MB", multiple: true, options: heicOptions, action: "Convert photos", process: convertHeicPhotos },
+  { id: "image-splitter", title: "Image Splitter", group: "img", blurb: "Split one image into a grid of tiles without resizing it.",
+    accept: IMG_ACCEPT, multiple: false, options: splitImageOptions, action: "Split image", process: splitImage },
+  { id: "add-border-to-images", title: "Add Border to Images", group: "img", blurb: "Add a colored border around photos while keeping the original image size.",
+    accept: IMG_ACCEPT, multiple: true, options: borderImageOptions, action: "Add border", process: borderImages },
+
   { id: "photo-collage-maker", title: "Photo Collage Maker", group: "img",
     blurb: "Combine 2–6 photos in a grid with shaped frames and high-resolution downloads.",
     accept: IMG_ACCEPT, multiple: true, maxFiles: 6, reorder: true, options: collageOptions,
@@ -2652,6 +2777,9 @@ const TOOLS = [
    ===================================================================== */
 function buildHome() {
   const searchTerms = {
+    "heic-to-jpg": "heic heif iphone jpeg png convert",
+    "image-splitter": "slice cut grid tile divide photo png zip",
+    "add-border-to-images": "frame padding outline canvas expand margin photo",
     "photo-collage-maker": "collage grid side by side combine photos picture heart circle frames",
     "passport-photo-maker": "id visa crop print photo size millimeters headshot",
     "pdf-page-numbers": "number pages pagination footer header folio skip cover",
@@ -2750,6 +2878,9 @@ function buildTool(t) {
    SEO: per-route title, description, how-to text, FAQ and FAQ structured data
    ===================================================================== */
 const SEO = {
+ "heic-to-jpg": { title: "Convert HEIC to JPG or PNG | Fileroom", desc: "Convert HEIC and HEIF photos to full-resolution JPG or PNG in your browser." },
+ "image-splitter": { title: "Split an Image Into Tiles | Fileroom", desc: "Split an image into a grid of full-resolution tiles and download them as a ZIP." },
+ "add-border-to-images": { title: "Add a Border to Images | Fileroom", desc: "Add a colored border around an image while preserving the original photo size." },
  "photo-collage-maker": {
   title: "Free Photo Collage Maker | Fileroom",
   desc: "Make a photo collage with 2–6 photos, grid layouts, shaped frames and high-resolution JPG or PNG downloads."
@@ -3063,6 +3194,9 @@ function setSeo(id) {
    POLISH: icons, badges, toasts, copy-link
    ===================================================================== */
 const ICONS = {
+  "heic-to-jpg": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 12h10m-4-4 4 4-4 4"/>',
+  "image-splitter": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18M3 12h18"/>',
+  "add-border-to-images": '<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="7" y="7" width="10" height="10" rx="1"/>',
   "photo-collage-maker": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18m0-9h9m-14 4 2-3 3 3"/><circle cx="7.5" cy="8" r="1"/>',
   "passport-photo-maker": '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M5 16a4 4 0 0 1 8 0m2-6h3m-3 4h3"/>',
   "pdf-page-numbers": '<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM13 2v7h7m-9 4-1 6m5-6-1 6m-5-4h8m-9 2h8"/>',
