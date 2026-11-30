@@ -2738,7 +2738,70 @@ async function borderImages(files, progress) {
   }, "bordered-images");
 }
 
+const monochromeUI = {};
+
+function monochromeOptions() {
+  monochromeUI.format = imageToolFormat();
+  monochromeUI.canvas = h("canvas", { class: "split-preview", role: "img", "aria-label": "Black and white photo preview" });
+  monochromeUI.figure = h("figure", { class: "split-preview-figure", hidden: "" }, monochromeUI.canvas,
+    h("figcaption", { class: "fine" }, "Black and white preview of the first photo"));
+  return imageToolSettings(h("label", {}, "Output format ", monochromeUI.format), monochromeUI.figure);
+}
+
+function drawMonochrome(canvas, image, width, height, format) {
+  drawToCanvas(canvas, image, width, height, format, "#ffffff", false);
+  const ctx = canvas.getContext("2d");
+  const bandHeight = Math.max(1, Math.floor(262144 / width));
+  for (let y = 0; y < height; y += bandHeight) {
+    const band = ctx.getImageData(0, y, width, Math.min(bandHeight, height - y));
+    for (let i = 0; i < band.data.length; i += 4) {
+      const gray = 0.2126 * band.data[i] + 0.7152 * band.data[i + 1] + 0.0722 * band.data[i + 2];
+      band.data[i] = band.data[i + 1] = band.data[i + 2] = gray;
+    }
+    ctx.putImageData(band, 0, y);
+  }
+}
+
+async function monochromeOnFiles(files) {
+  const file = files[0];
+  if (file === monochromeUI.file) return;
+  monochromeUI.file = file;
+  const request = monochromeUI.request = {};
+  monochromeUI.figure.hidden = true;
+  releaseCanvas(monochromeUI.canvas);
+  if (!file) return;
+  let bitmap;
+  try {
+    bitmap = await loadImage(file);
+    if (monochromeUI.request !== request) return;
+    const scale = Math.min(1, 720 / Math.max(bitmap.width, bitmap.height));
+    drawMonochrome(monochromeUI.canvas, bitmap, Math.max(1, Math.round(bitmap.width * scale)),
+      Math.max(1, Math.round(bitmap.height * scale)), "image/png");
+    monochromeUI.figure.hidden = false;
+  } catch {
+    // The export flow reports unreadable files.
+  } finally {
+    bitmap?.close();
+  }
+}
+
+async function makeMonochrome(files, progress) {
+  const type = monochromeUI.format.value;
+  return runBatch(files, progress, async (file, bitmap) => {
+    const canvas = document.createElement("canvas");
+    try {
+      drawMonochrome(canvas, bitmap, bitmap.width, bitmap.height, type);
+      return { blob: await toBlob(canvas, type, 0.98), name: stem(file) + "-black-and-white." + extOf(type) };
+    } finally { releaseCanvas(canvas); }
+  }, "black-and-white-photos");
+}
+
 const TOOLS = [
+  { id: "black-and-white-photo", title: "Black & White Photo", group: "img",
+    blurb: "Turn color photos into grayscale images at their original dimensions.",
+    accept: IMG_ACCEPT, multiple: true, options: monochromeOptions, onFiles: monochromeOnFiles,
+    action: "Convert to black and white", process: makeMonochrome },
+
   { id: "heic-to-jpg", title: "HEIC to JPG", group: "img", blurb: "Convert HEIC and HEIF photos to full-resolution JPGs or PNGs.",
     accept: HEIC_ACCEPT, fileTypes: "HEIC or HEIF up to 25 MB", multiple: true, options: heicOptions, action: "Convert photos", process: convertHeicPhotos },
   { id: "image-splitter", title: "Image Splitter", group: "img", blurb: "Split one image into a grid of tiles without resizing it.",
@@ -2839,6 +2902,7 @@ const TOOLS = [
    ===================================================================== */
 function buildHome() {
   const searchTerms = {
+    "black-and-white-photo": "black white grayscale greyscale monochrome desaturate photo",
     "heic-to-jpg": "heic heif iphone jpeg png convert",
     "image-splitter": "slice cut grid tile divide photo png zip",
     "add-border-to-images": "frame padding outline canvas expand margin photo",
@@ -2940,6 +3004,7 @@ function buildTool(t) {
    SEO: per-route title, description, how-to text, FAQ and FAQ structured data
    ===================================================================== */
 const SEO = {
+ "black-and-white-photo": { title: "Convert Photos to Black & White | Fileroom", desc: "Turn color photos into grayscale and export full-resolution PNG or JPG files in your browser." },
  "heic-to-jpg": { title: "Convert HEIC to JPG or PNG | Fileroom", desc: "Convert HEIC and HEIF photos to full-resolution JPG or PNG in your browser." },
  "image-splitter": { title: "Split an Image Into Tiles | Fileroom", desc: "Split an image into a grid of full-resolution tiles and download them as a ZIP." },
  "add-border-to-images": { title: "Add a Border to Images | Fileroom", desc: "Add a colored border around an image while preserving the original photo size." },
@@ -3256,6 +3321,7 @@ function setSeo(id) {
    POLISH: icons, badges, toasts, copy-link
    ===================================================================== */
 const ICONS = {
+  "black-and-white-photo": '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>',
   "heic-to-jpg": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 12h10m-4-4 4 4-4 4"/>',
   "image-splitter": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18M3 12h18"/>',
   "add-border-to-images": '<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="7" y="7" width="10" height="10" rx="1"/>',
