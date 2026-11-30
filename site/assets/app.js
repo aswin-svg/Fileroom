@@ -2609,10 +2609,72 @@ function splitImageOptions() {
   splitImageUI.rows = imageToolNumber(1, 10, 2);
   splitImageUI.columns = imageToolNumber(1, 10, 2);
   splitImageUI.format = imageToolFormat();
+  splitImageUI.canvas = h("canvas", { class: "split-preview", role: "img", "aria-label": "Image with split grid overlay" });
+  splitImageUI.caption = h("figcaption", { class: "fine", role: "status" });
+  splitImageUI.figure = h("figure", { class: "split-preview-figure", hidden: "" }, splitImageUI.canvas, splitImageUI.caption);
+  splitImageUI.status = h("p", { class: "fine editor-info", role: "status" });
+  for (const field of [splitImageUI.rows, splitImageUI.columns]) field.addEventListener("input", refreshSplitImagePreview);
   return imageToolSettings(
     h("div", { class: "pixel-fields" }, h("label", {}, "Rows ", splitImageUI.rows), h("label", {}, "Columns ", splitImageUI.columns)),
     h("label", {}, "Tile format ", splitImageUI.format),
-    h("p", { class: "fine" }, "Tiles keep the original pixels. Download them together as a ZIP."));
+    h("p", { class: "fine" }, "The dashed lines show where the image will be cut. Download the tiles together as a ZIP."),
+    splitImageUI.status, splitImageUI.figure);
+}
+
+const splitImageBoundary = (position, length, count) => Math.floor(position * length / count);
+
+async function splitImageOnFiles(files) {
+  const file = files[0];
+  if (splitImageUI.file === file) return;
+  splitImageUI.file = file;
+  splitImageUI.bitmap?.close();
+  splitImageUI.bitmap = null;
+  splitImageUI.figure.hidden = true;
+  releaseCanvas(splitImageUI.canvas);
+  const request = splitImageUI.request = {};
+  splitImageUI.status.textContent = file ? "Loading preview…" : "";
+  if (!file) return;
+  try {
+    const bitmap = await loadImage(file);
+    if (splitImageUI.request !== request) { bitmap.close(); return; }
+    splitImageUI.bitmap = bitmap;
+    splitImageUI.status.textContent = "";
+    refreshSplitImagePreview();
+  } catch (error) {
+    if (splitImageUI.request === request) splitImageUI.status.textContent = error.message;
+  }
+}
+
+function refreshSplitImagePreview() {
+  const { bitmap, canvas, figure, caption, rows, columns } = splitImageUI;
+  figure.hidden = !bitmap;
+  if (!bitmap) return;
+  const scale = Math.min(1, 720 / Math.max(bitmap.width, bitmap.height));
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const r = rows.valueAsNumber, c = columns.valueAsNumber;
+  if (!rows.validity.valid || !columns.validity.valid || r > bitmap.height || c > bitmap.width || r * c < 2) {
+    caption.textContent = "Choose a valid grid with at least two tiles.";
+    return;
+  }
+  ctx.beginPath();
+  for (let row = 1; row < r; row++) {
+    const y = splitImageBoundary(row, bitmap.height, r) * canvas.height / bitmap.height;
+    ctx.moveTo(0, y); ctx.lineTo(canvas.width, y);
+  }
+  for (let column = 1; column < c; column++) {
+    const x = splitImageBoundary(column, bitmap.width, c) * canvas.width / bitmap.width;
+    ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height);
+  }
+  ctx.lineWidth = Math.max(1, Math.max(canvas.width, canvas.height) / 300);
+  ctx.strokeStyle = "#fff";
+  ctx.stroke();
+  ctx.setLineDash([6, 4]);
+  ctx.strokeStyle = "#087fce";
+  ctx.stroke();
+  caption.textContent = r + " rows × " + c + " columns · " + r * c + " tiles";
 }
 
 async function splitImage([file], progress) {
@@ -2627,9 +2689,9 @@ async function splitImage([file], progress) {
     if (r > bitmap.height || c > bitmap.width) throw new Error("The grid is too large for this image’s pixel dimensions");
     for (let row = 0; row < r; row++) {
       for (let column = 0; column < c; column++) {
-        const x = Math.floor(column * bitmap.width / c), y = Math.floor(row * bitmap.height / r);
-        const width = Math.floor((column + 1) * bitmap.width / c) - x;
-        const height = Math.floor((row + 1) * bitmap.height / r) - y;
+        const x = splitImageBoundary(column, bitmap.width, c), y = splitImageBoundary(row, bitmap.height, r);
+        const width = splitImageBoundary(column + 1, bitmap.width, c) - x;
+        const height = splitImageBoundary(row + 1, bitmap.height, r) - y;
         if (width * height > MAX_CANVAS_PIXELS || width > 16000 || height > 16000) throw new Error("Tiles are too large to export. Choose more rows or columns");
         canvas.width = width;
         canvas.height = height;
@@ -2680,7 +2742,7 @@ const TOOLS = [
   { id: "heic-to-jpg", title: "HEIC to JPG", group: "img", blurb: "Convert HEIC and HEIF photos to full-resolution JPGs or PNGs.",
     accept: HEIC_ACCEPT, fileTypes: "HEIC or HEIF up to 25 MB", multiple: true, options: heicOptions, action: "Convert photos", process: convertHeicPhotos },
   { id: "image-splitter", title: "Image Splitter", group: "img", blurb: "Split one image into a grid of tiles without resizing it.",
-    accept: IMG_ACCEPT, multiple: false, options: splitImageOptions, action: "Split image", process: splitImage },
+    accept: IMG_ACCEPT, multiple: false, options: splitImageOptions, onFiles: splitImageOnFiles, action: "Split image", process: splitImage },
   { id: "add-border-to-images", title: "Add Border to Images", group: "img", blurb: "Add a colored border around photos while keeping the original image size.",
     accept: IMG_ACCEPT, multiple: true, options: borderImageOptions, action: "Add border", process: borderImages },
 

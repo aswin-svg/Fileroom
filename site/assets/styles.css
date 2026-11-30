@@ -337,3 +337,5 @@ html:has(.mobile-menu[open]){overflow:hidden}
 .collage-layout-art span{position:absolute;border-radius:3px;background:var(--img);opacity:.55}
 .collage-layout[aria-pressed="true"] .collage-layout-art span{opacity:1}
 @media(max-width:560px){.collage-layouts{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.split-preview{display:block;max-width:100%;max-height:65vh;width:auto;height:auto;border-radius:8px;background:var(--surface)}
+.split-preview-figure{margin:0;display:grid;justify-items:center;gap:8px}
