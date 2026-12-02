@@ -384,11 +384,16 @@ const radio = (value, text, checked) => {
 /* --- Merge --- */
 async function mergePdfs(files, onProgress) {
   await needLibs();
-  if (files.length < 2) throw new Error("Add at least two PDFs to merge");
+  if (files.length < 2 && files.every(isPdfFile)) throw new Error("Add at least two files to merge");
   const out = await PDFLib.PDFDocument.create();
   for (let i = 0; i < files.length; i++) {
-    const src = await loadPdf(files[i]);
-    (await out.copyPages(src, src.getPageIndices())).forEach(p => out.addPage(p));
+    const file = files[i];
+    if (isPdfFile(file)) {
+      const src = await loadPdf(file);
+      (await out.copyPages(src, src.getPageIndices())).forEach(p => out.addPage(p));
+    } else {
+      await appendPhotoPage(out, file, PDFLib.PageSizes.A4, "auto");
+    }
     onProgress(Math.round(((i + 1) / files.length) * 95));
   }
   const bytes = await out.save();
@@ -1028,33 +1033,36 @@ function imagePdfOptions() {
     h("span", { class: "fine" }, "Each image gets its own page. Use Up and Down to set the page order."));
 }
 
+async function appendPhotoPage(pdf, file, [short, long], orientation) {
+  const margin = 24;
+  const bitmap = await loadImage(file);
+  try {
+    const landscape = orientation === "landscape" || (orientation === "auto" && bitmap.width > bitmap.height);
+    const [width, height] = landscape ? [long, short] : [short, long];
+    const jpeg = matches(file, ".jpg,.jpeg,image/jpeg");
+    // Canvas respects EXIF rotation. Limit the embedded raster to about 300 DPI.
+    const fit = Math.min((width - 2 * margin) / bitmap.width, (height - 2 * margin) / bitmap.height);
+    const rasterScale = Math.min(1, fit * (300 / 72));
+    const normalized = await encodeCanvas(bitmap,
+      Math.max(1, Math.round(bitmap.width * rasterScale)), Math.max(1, Math.round(bitmap.height * rasterScale)),
+      jpeg ? "image/jpeg" : "image/png", 0.96);
+    const bytes = await normalized.arrayBuffer();
+    const image = await (jpeg ? pdf.embedJpg(bytes) : pdf.embedPng(bytes));
+    const drawWidth = bitmap.width * fit, drawHeight = bitmap.height * fit;
+    pdf.addPage([width, height]).drawImage(image, { x: (width - drawWidth) / 2, y: (height - drawHeight) / 2,
+      width: drawWidth, height: drawHeight });
+  } finally {
+    bitmap.close();
+  }
+}
+
 async function imagesToPdf(files, onProgress) {
   await requireLibrary("PDFLib");
   const { PDFDocument, PageSizes } = PDFLib;
   const pdf = await PDFDocument.create();
-  const [short, long] = PageSizes[imagePdfUI.paper.value];
-  const orientation = imagePdfUI.orientation.value;
-  const margin = 24;
+  const paper = PageSizes[imagePdfUI.paper.value], orientation = imagePdfUI.orientation.value;
   for (const [index, file] of files.entries()) {
-    const bitmap = await loadImage(file);
-    try {
-      const landscape = orientation === "landscape" || (orientation === "auto" && bitmap.width > bitmap.height);
-      const [width, height] = landscape ? [long, short] : [short, long];
-      const jpeg = matches(file, ".jpg,.jpeg,image/jpeg");
-      // Canvas respects EXIF rotation. Limit the embedded raster to about 300 DPI.
-      const fit = Math.min((width - 2 * margin) / bitmap.width, (height - 2 * margin) / bitmap.height);
-      const rasterScale = Math.min(1, fit * (300 / 72));
-      const normalized = await encodeCanvas(bitmap,
-        Math.max(1, Math.round(bitmap.width * rasterScale)), Math.max(1, Math.round(bitmap.height * rasterScale)),
-        jpeg ? "image/jpeg" : "image/png", 0.96);
-      const bytes = await normalized.arrayBuffer();
-      const image = await (jpeg ? pdf.embedJpg(bytes) : pdf.embedPng(bytes));
-      const drawWidth = bitmap.width * fit, drawHeight = bitmap.height * fit;
-      pdf.addPage([width, height]).drawImage(image, { x: (width - drawWidth) / 2, y: (height - drawHeight) / 2,
-        width: drawWidth, height: drawHeight });
-    } finally {
-      bitmap.close();
-    }
+    await appendPhotoPage(pdf, file, paper, orientation);
     onProgress(Math.round((index + 1) / files.length * 95));
   }
   const blob = pdfBlob(await pdf.save());
@@ -2825,9 +2833,9 @@ const TOOLS = [
   { id: "date-converter", title: "BS ↔ AD Date Converter", group: "utility",
     blurb: "Convert dates between Bikram Sambat and the Gregorian calendar.", render: dateConverterForm },
   { id: "merge-pdf", title: "PDF Combiner", group: "pdf",
-    blurb: "Combine several PDFs into one file, in the order you choose.",
-    accept: ".pdf,application/pdf", multiple: true, action: "Merge files",
-    reorder: true, options: "Use Up, Down, and Remove to arrange the files. They are merged from top to bottom.", process: mergePdfs },
+    groups: ["pdf", "img"], blurb: "Combine PDFs, JPGs, PNGs, and WebP images into one PDF.",
+    accept: PDF_ACCEPT + "," + IMG_ACCEPT, multiple: true, action: "Merge files",
+    reorder: true, options: "Use Up and Down to arrange the files. Each photo becomes one A4 page, and PDFs keep their original page sizes.", process: mergePdfs },
 
   { id: "split-pdf", title: "Split PDF", group: "pdf",
     blurb: "Pull out pages or split a document into parts.",
@@ -3108,10 +3116,10 @@ const SEO = {
  },
  "merge-pdf": {
   "title": "PDF Combiner – Merge PDF Files Online Free | Fileroom",
-  "desc": "Combine multiple PDF files into one. Reorder, remove and merge PDFs privately in your browser, with no upload and no sign-up.",
+  "desc": "Combine PDFs and JPG, PNG, or WebP photos into one PDF in the order you choose, directly in your browser.",
   "heading": "How to merge PDF files online",
   "steps": [
-   "Add two or more PDF files.",
+   "Add PDFs, JPGs, PNGs, or WebP images.",
    "Use Up, Down and Remove to set the order.",
    "Press Merge files and download merged.pdf."
   ],
