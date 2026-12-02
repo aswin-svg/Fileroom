@@ -89,7 +89,7 @@ const matches = (f, accept) => accept.split(",").some(a => {
    process() must resolve to { blob, filename }.
    ===================================================================== */
 const uploaderInputs = new Map();
-const fileLimit = file => (isPdfFile(file) ? 50 : 25) * 1024 * 1024;
+const fileLimit = file => (isPdfFile(file) || matches(file, HEIC_ACCEPT) ? 50 : 25) * 1024 * 1024;
 
 function createUploader(cfg) {
   let files = [], result = null, busy = false;
@@ -240,7 +240,7 @@ function createUploader(cfg) {
     for (const file of all) {
       if (!file.size) messages.push(file.name + " is empty.");
       else if (!matches(file, cfg.accept)) messages.push(file.name + " is an unsupported file type.");
-      else if (file.size > fileLimit(file)) messages.push(file.name + " exceeds the " + (isPdfFile(file) ? "50 MB PDF" : "25 MB image") + " limit.");
+      else if (file.size > fileLimit(file)) messages.push(file.name + " exceeds the " + fileLimit(file) / (1024 * 1024) + " MB limit.");
       else ok.push(file);
     }
     if (!cfg.multiple && ok.length > 1) messages.push("Only " + ok[0].name + " was added. This tool uses one file at a time.");
@@ -2811,7 +2811,7 @@ const TOOLS = [
     action: "Convert to black and white", process: makeMonochrome },
 
   { id: "heic-to-jpg", title: "HEIC to JPG", group: "img", blurb: "Convert HEIC and HEIF photos to full-resolution JPGs or PNGs.",
-    accept: HEIC_ACCEPT, fileTypes: "HEIC or HEIF up to 25 MB", multiple: true, options: heicOptions, action: "Convert photos", process: convertHeicPhotos },
+    accept: HEIC_ACCEPT, fileTypes: "HEIC or HEIF up to 50 MB", multiple: true, options: heicOptions, action: "Convert photos", process: convertHeicPhotos },
   { id: "image-splitter", title: "Image Splitter", group: "img", blurb: "Split one image into a grid of tiles without resizing it.",
     accept: IMG_ACCEPT, multiple: false, options: splitImageOptions, onFiles: splitImageOnFiles, action: "Split image", process: splitImage },
   { id: "add-border-to-images", title: "Add Border to Images", group: "img", blurb: "Add a colored border around photos while keeping the original image size.",
