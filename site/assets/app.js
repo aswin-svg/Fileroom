@@ -3094,8 +3094,8 @@ function preetiConverterForm() {
 }
 
 const TOOLS = [
-  { id: "preeti-unicode-converter", title: "Preeti ↔ Nepali Unicode", group: "utility",
-    blurb: "Convert pasted Nepali text between Preeti and Unicode, one passage or all at once.", render: preetiConverterForm },
+  { id: "preeti-unicode-converter", title: "Preeti ↔ Nepali Unicode", group: "utility", comingSoon: true,
+    blurb: "Coming soon. We’re checking conversion accuracy before reopening this tool.", render: preetiConverterForm },
 
   { id: "black-and-white-photo", title: "Black & White Photo", group: "img",
     blurb: "Turn color photos into grayscale images at their original dimensions.",
@@ -3305,7 +3305,7 @@ function buildTool(t) {
    SEO: per-route title, description, how-to text, FAQ and FAQ structured data
    ===================================================================== */
 const SEO = {
- "preeti-unicode-converter": { title: "Preeti to Unicode and Unicode to Preeti | Fileroom", desc: "Convert pasted Nepali text between Preeti and Unicode in either direction. Convert the entire input or just a selected passage." },
+ "preeti-unicode-converter": { title: "Preeti ↔ Nepali Unicode – Coming Soon | Fileroom", desc: "Coming soon. We’re checking conversion accuracy before reopening this tool." },
  "black-and-white-photo": { title: "Convert Photos to Black & White | Fileroom", desc: "Turn color photos into grayscale and export full-resolution PNG or JPG files in your browser." },
  "heic-to-jpg": { title: "Convert HEIC to JPG or PNG | Fileroom", desc: "Convert HEIC and HEIF photos to full-resolution JPG or PNG in your browser." },
  "image-splitter": { title: "Split an Image Into Tiles | Fileroom", desc: "Split an image into a grid of full-resolution tiles and download them as a ZIP." },
