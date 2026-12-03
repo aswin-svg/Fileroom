@@ -3227,7 +3227,7 @@ function buildHome() {
     "extract-text": "ocr copy text scan scanned photos recognize recognition pdf image",
     "sign-pdf": "signature autograph draw upload place electronic sign pdf"
   };
-  const cards = TOOLS.map(tool => {
+  const cards = TOOLS.filter(tool => !tool.comingSoon).map(tool => {
     const category = tool.groups ? "PDF & Image" : { pdf: "PDF", img: "Image", utility: "Utility" }[tool.group];
     const link = h("a", { class: "card " + tool.group, href: routeUrl(tool.id), "data-route": tool.id },
       h("div", { class: "card-top" }, iconEl(tool.id)),
@@ -3238,7 +3238,7 @@ function buildHome() {
   });
   const grid = h("div", { class: "bento" }, cards.map(card => card.link));
   const search = h("input", { type: "search", placeholder: "Try “merge PDF” or “QR code”", "aria-label": "Search tools", "aria-controls": "tool-directory" });
-  const status = h("p", { class: "match-count", role: "status" }, TOOLS.length + " tools");
+  const status = h("p", { class: "match-count", role: "status" }, cards.length + " tools");
   const empty = h("div", { class: "empty-search", hidden: "" },
     h("p", {}, "No tools match your search."),
     h("button", { type: "button", onclick: () => {
@@ -3274,14 +3274,14 @@ function buildHome() {
     else if (matches.length) matches[0].link.focus();
   } }, h("span", { class: "tool-search-icon", "aria-hidden": "true" }), search, h("button", { type: "submit" }, "Search"));
   const shortcuts = h("nav", { class: "hero-shortcuts", "aria-label": "Quick access tools" },
-    [["merge-pdf", "Merge PDF"], ["compress-image", "Compress image"], ["sign-pdf", "Sign PDF"], ["background-remover", "Remove background"]]
-      .map(([id, label]) => h("a", { href: routeUrl(id), "data-route": id }, label)));
+    [["merge-pdf", "Merge PDF"], ["compress-image", "Compress image"], ["sign-pdf", "Sign PDF"], ["photo-collage-maker", "Make a collage"]]
+      .map(([id, label]) => h("a", { href: routeUrl(id), "data-route": id }, iconEl(id), label)));
 
   return h("div", {},
-    h("section", { class: "hero" },
-      h("h1", {}, "Free ", h("span", {}, "PDF & Image Tools")),
-      h("p", {}, "Merge, split, compress, resize, or convert files right in your browser. No uploads required."),
-      form, shortcuts),
+    h("section", { class: "hero home-hero" },
+      h("div", {}, h("h1", {}, "Free ", h("span", {}, "PDF & Image Tools")),
+        h("p", {}, "Merge PDFs, edit photos, and convert files. Everything runs in your browser."), form),
+      h("div", { class: "home-quick" }, h("h2", {}, "Quick tools"), shortcuts)),
     h("section", { class: "directory", id: "tool-directory", "aria-labelledby": "directory-title" },
       h("div", { class: "directory-head" }, h("h2", { id: "directory-title" }, "Browse tools"),
         h("div", { class: "tool-filters", role: "group", "aria-label": "Filter tools by category" }, filters)),
@@ -3305,6 +3305,7 @@ function buildTool(t) {
    SEO: per-route title, description, how-to text, FAQ and FAQ structured data
    ===================================================================== */
 const SEO = {
+ "coming-soon": { label: "Coming Soon", title: "Coming Soon | Fileroom", desc: "See which Fileroom tools are in development.", sections: [] },
  "preeti-unicode-converter": { title: "Preeti ↔ Nepali Unicode – Coming Soon | Fileroom", desc: "Coming soon. We’re checking conversion accuracy before reopening this tool." },
  "black-and-white-photo": { title: "Convert Photos to Black & White | Fileroom", desc: "Turn color photos into grayscale and export full-resolution PNG or JPG files in your browser." },
  "heic-to-jpg": { title: "Convert HEIC to JPG or PNG | Fileroom", desc: "Convert HEIC and HEIF photos to full-resolution JPG or PNG in your browser." },
@@ -3769,12 +3770,20 @@ function focusRouteHeading() {
 
 function buildInformationPage(id) {
   const page = SEO[id];
+  if (id === "coming-soon") {
+    return h("section", { class: "info-page" },
+      h("a", { class: "tool-back", href: routeUrl("home"), "data-route": "home" }, "← All tools"),
+      h("h1", {}, page.label),
+      h("div", { class: "bento upcoming-tools" }, TOOLS.filter(tool => tool.comingSoon).map(tool =>
+        h("a", { class: "card " + tool.group, href: routeUrl(tool.id), "data-route": tool.id },
+          h("div", { class: "card-top" }, iconEl(tool.id)), h("h3", {}, tool.title), h("p", {}, tool.blurb)))));
+  }
   const sections = [...page.sections];
   if (id === "privacy" && !hostedAssets) sections.push(["Portable HTML downloads",
     "OCR and background removal may download public runtime files from jsDelivr. OCR may also download recognition language data from Project Naptha."]);
   return h("article", { class: "info-page" }, h("h1", {}, page.label),
     sections.map(([heading, content]) => h("section", {},
-      heading ? [h("h2", {}, heading), h("p", {}, content)] : h("p", {}, content))));
+      heading ? h("h2", {}, heading) : null, h("p", {}, content))));
 }
 
 

@@ -339,3 +339,15 @@ html:has(.mobile-menu[open]){overflow:hidden}
 @media(max-width:560px){.collage-layouts{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .split-preview{display:block;max-width:100%;max-height:65vh;width:auto;height:auto;border-radius:8px;background:var(--surface)}
 .split-preview-figure{margin:0;display:grid;justify-items:center;gap:8px}
+.hero.home-hero{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);align-items:center;gap:clamp(20px,5vw,52px);padding:clamp(22px,5vw,56px);text-align:left}
+.home-hero h1,.home-hero p,.home-hero .tool-search{margin-left:0}
+.home-hero .tool-search{margin-right:0}
+.home-quick{padding:16px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}
+.home-quick h2{font-size:1rem;margin:0 0 10px}
+.home-quick .hero-shortcuts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:0}
+.home-quick .hero-shortcuts a{gap:8px;padding:8px;border-radius:10px;background:var(--surface-2);min-height:48px}
+.home-quick .ico{width:28px;height:28px;flex:none;color:var(--img)}
+.home-quick .ico svg{width:16px;height:16px}
+.upcoming-tools{margin-top:20px}
+.upcoming-tools .card{min-height:0}
+@media(max-width:720px){.hero.home-hero{grid-template-columns:1fr}}
