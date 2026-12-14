@@ -2155,6 +2155,9 @@ function passportOptions() {
   passportUI.y = range(0, 100, 50);
   passportUI.zoom = range(100, 250, 100);
   passportUI.format = h("select", { class: "field" }, opt("png", "Single photo (PNG)"), ...[30, 16, 12, 10, 8].map(count => opt(String(count), count + " copies on A4 (PDF)")));
+  passportUI.whiteBackground = h("input", { type: "checkbox" });
+  passportUI.whiteBackground.addEventListener("change", updatePassportBackground);
+  passportUI.backgroundStatus = h("p", { class: "fine editor-info", role: "status" });
   passportUI.canvas = h("canvas", { class: "passport-preview passport-portrait", role: "img", "aria-label": "Passport photo crop preview" });
   passportUI.sheet = h("canvas", { class: "passport-preview", role: "img", "aria-label": "A4 sheet preview" });
   passportUI.sheetCaption = h("figcaption");
@@ -2174,6 +2177,10 @@ function passportOptions() {
   return h("div", { class: "opt-stack", oninput: event => { refreshPassportPreview(); edited(event.target); } },
     h("p", { class: "fine" }, "Upload a portrait and drag the photo to frame it. For the A4 sheet, print at actual size."),
     passportUI.controls,
+    h("div", { class: "opt-stack" },
+      h("label", {}, passportUI.whiteBackground, " Make background white"),
+      h("p", { class: "fine" }, "The first use downloads about 55 MiB of model and runtime files. The photo stays on this device."),
+      passportUI.backgroundStatus),
     h("label", {}, "Download format ", passportUI.format), passportUI.info, passportUI.layout);
 }
 
@@ -2218,10 +2225,56 @@ function drawPassportCrop(canvas, image, width, height) {
   ctx.drawImage(image, x, y, sourceWidth, sourceHeight, 0, 0, width, height);
 }
 
+function getPassportCutout(file) {
+  if (passportUI.cutout?.file === file) return passportUI.cutout.task;
+  const job = passportUI.cutout = { file };
+  job.task = (async () => {
+    const source = await loadImage(file);
+    try {
+      const mask = await inferBackgroundMask(source, await getBackgroundSession());
+      const png = await exportBackgroundCutout(source, mask, 0.3);
+      const bitmap = await createImageBitmap(png);
+      if (passportUI.cutout !== job) {
+        bitmap.close();
+        throw new Error("The photo was replaced");
+      }
+      job.bitmap = bitmap;
+      return bitmap;
+    } finally {
+      source.close();
+    }
+  })().catch(error => {
+    if (passportUI.cutout === job) passportUI.cutout = null;
+    throw error;
+  });
+  return job.task;
+}
+
+async function updatePassportBackground() {
+  const file = passportUI.file;
+  if (!file || !passportUI.whiteBackground.checked) {
+    passportUI.backgroundStatus.textContent = "";
+    refreshPassportPreview();
+    return;
+  }
+  passportUI.backgroundStatus.textContent = "Preparing white background…";
+  try {
+    await getPassportCutout(file);
+    if (passportUI.file !== file || !passportUI.whiteBackground.checked) return;
+    passportUI.backgroundStatus.textContent = "White background ready. Check the edges before downloading.";
+    refreshPassportPreview();
+  } catch (error) {
+    if (passportUI.file === file && passportUI.whiteBackground.checked) {
+      passportUI.backgroundStatus.textContent = error.message || "Could not prepare the white background. Try again or turn the option off.";
+    }
+  }
+}
+
 function refreshPassportPreview() {
   passportUI.controls.hidden = passportUI.layout.hidden = !passportUI.image;
   if (passportUI.layout.hidden) return;
-  drawPassportCrop(passportUI.canvas, passportUI.image, PASSPORT_WIDTH * 5, PASSPORT_HEIGHT * 5);
+  const cutout = passportUI.whiteBackground.checked ? passportUI.cutout?.bitmap : null;
+  drawPassportCrop(passportUI.canvas, cutout || passportUI.image, PASSPORT_WIDTH * 5, PASSPORT_HEIGHT * 5);
   passportUI.sheetFigure.hidden = passportUI.format.value === "png";
   if (passportUI.sheetFigure.hidden) return;
   const sheet = passportUI.sheet;
@@ -2252,6 +2305,9 @@ async function passportOnFiles(files) {
   const file = files[0];
   if (passportUI.file === file) return;
   passportUI.file = file;
+  passportUI.cutout?.bitmap?.close();
+  passportUI.cutout = null;
+  passportUI.backgroundStatus.textContent = "";
   passportUI.image?.close();
   passportUI.image = null;
   refreshPassportPreview();
@@ -2264,6 +2320,7 @@ async function passportOnFiles(files) {
     passportUI.image = image;
     passportUI.info.textContent = "";
     refreshPassportPreview();
+    if (passportUI.whiteBackground.checked) void updatePassportBackground();
   } catch (error) {
     if (passportUI.previewToken === token) passportUI.info.textContent = error.message;
   }
@@ -2271,7 +2328,8 @@ async function passportOnFiles(files) {
 
 async function makePassportPhoto([file], progress) {
   const canvas = document.createElement("canvas");
-  const image = await loadImage(file);
+  const white = passportUI.whiteBackground.checked;
+  const image = await (white ? getPassportCutout(file) : loadImage(file));
   try {
     drawPassportCrop(canvas, image, ...[PASSPORT_WIDTH, PASSPORT_HEIGHT].map(mm => Math.round(mm * 300 / 25.4)));
     const portrait = await toBlob(canvas, "image/png");
@@ -2298,7 +2356,10 @@ async function makePassportPhoto([file], progress) {
     }
     progress(90);
     return { blob: pdfBlob(await doc.save()), filename: name + "-a4.pdf", summary: positions.length + " copies · 35 × 45 mm · A4" };
-  } finally { image.close(); releaseCanvas(canvas); }
+  } finally {
+    if (!white) image.close();
+    releaseCanvas(canvas);
+  }
 }
 
 const pageNumberUI = {};
