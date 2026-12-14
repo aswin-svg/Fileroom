@@ -2155,6 +2155,8 @@ function passportOptions() {
   passportUI.y = range(0, 100, 50);
   passportUI.zoom = range(100, 250, 100);
   passportUI.format = h("select", { class: "field" }, opt("png", "Single photo (PNG)"), ...[30, 16, 12, 10, 8].map(count => opt(String(count), count + " copies on A4 (PDF)")));
+  passportUI.cutGuides = h("input", { type: "checkbox", checked: "" });
+  passportUI.cutGuidesLabel = h("label", { hidden: "" }, passportUI.cutGuides, " Show cut guides");
   passportUI.whiteBackground = h("input", { type: "checkbox" });
   passportUI.whiteBackground.addEventListener("change", updatePassportBackground);
   passportUI.backgroundStatus = h("p", { class: "fine editor-info", role: "status" });
@@ -2181,7 +2183,7 @@ function passportOptions() {
       h("label", {}, passportUI.whiteBackground, " Make background white"),
       h("p", { class: "fine" }, "The first use downloads about 55 MiB of model and runtime files. The photo stays on this device."),
       passportUI.backgroundStatus),
-    h("label", {}, "Download format ", passportUI.format), passportUI.info, passportUI.layout);
+    h("label", {}, "Download format ", passportUI.format), passportUI.cutGuidesLabel, passportUI.info, passportUI.layout);
 }
 
 function enablePassportDrag() {
@@ -2271,6 +2273,7 @@ async function updatePassportBackground() {
 }
 
 function refreshPassportPreview() {
+  passportUI.cutGuidesLabel.hidden = passportUI.format.value === "png";
   passportUI.controls.hidden = passportUI.layout.hidden = !passportUI.image;
   if (passportUI.layout.hidden) return;
   const cutout = passportUI.whiteBackground.checked ? passportUI.cutout?.bitmap : null;
@@ -2286,7 +2289,29 @@ function refreshPassportPreview() {
   ctx.fillRect(0, 0, sheet.width, sheet.height);
   for (const [x, y] of passportSheetPositions()) {
     ctx.drawImage(passportUI.canvas, x * 2, y * 2, PASSPORT_WIDTH * 2, PASSPORT_HEIGHT * 2);
+    if (passportUI.cutGuides.checked) {
+      ctx.strokeStyle = "#737373";
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      for (const [startX, startY, endX, endY] of passportCutGuides(x, y)) {
+        ctx.moveTo(startX * 2, startY * 2);
+        ctx.lineTo(endX * 2, endY * 2);
+      }
+      ctx.stroke();
+    }
   }
+}
+
+function passportCutGuides(left, top) {
+  const lines = [];
+  for (const dx of [-1, 1]) {
+    for (const dy of [-1, 1]) {
+      const x = left + (dx > 0 ? PASSPORT_WIDTH : 0);
+      const y = top + (dy > 0 ? PASSPORT_HEIGHT : 0);
+      lines.push([x, y, x + dx, y], [x, y, x, y + dy]);
+    }
+  }
+  return lines;
 }
 
 function passportSheetPositions() {
@@ -2345,12 +2370,10 @@ async function makePassportPhoto([file], progress) {
     for (const [left, top] of positions) {
       const x = mm(left), y = mm(PASSPORT_SHEET.height - top - PASSPORT_HEIGHT);
       page.drawImage(embedded, { x, y, width: mm(PASSPORT_WIDTH), height: mm(PASSPORT_HEIGHT) });
-      for (const dx of [-1, 1]) {
-        for (const dy of [-1, 1]) {
-          const cx = x + (dx > 0 ? mm(PASSPORT_WIDTH) : 0);
-          const cy = y + (dy > 0 ? mm(PASSPORT_HEIGHT) : 0);
-          page.drawLine({ start: { x: cx, y: cy }, end: { x: cx + dx * mm(1), y: cy }, thickness: 0.25, color });
-          page.drawLine({ start: { x: cx, y: cy }, end: { x: cx, y: cy + dy * mm(1) }, thickness: 0.25, color });
+      if (passportUI.cutGuides.checked) {
+        for (const [startX, startY, endX, endY] of passportCutGuides(left, top)) {
+          page.drawLine({ start: { x: mm(startX), y: mm(PASSPORT_SHEET.height - startY) },
+            end: { x: mm(endX), y: mm(PASSPORT_SHEET.height - endY) }, thickness: 0.25, color });
         }
       }
     }
