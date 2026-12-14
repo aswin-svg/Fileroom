@@ -89,7 +89,7 @@ const matches = (f, accept) => accept.split(",").some(a => {
    process() must resolve to { blob, filename }.
    ===================================================================== */
 const uploaderInputs = new Map();
-const fileLimit = file => (isPdfFile(file) || matches(file, HEIC_ACCEPT) ? 50 : 25) * 1024 * 1024;
+const fileLimit = file => (matches(file, MOV_ACCEPT) ? 100 : isPdfFile(file) || matches(file, HEIC_ACCEPT) ? 50 : 25) * 1024 * 1024;
 
 function createUploader(cfg) {
   let files = [], result = null, busy = false;
@@ -3093,7 +3093,79 @@ function preetiConverterForm() {
     h("div", { class: "actions" }, copy), status);
 }
 
+
+const MOV_ACCEPT = ".mov,video/quicktime";
+const photoVideoUI = {};
+const loadVideoTools = () => import(assetUrl("vendor/mediabunny-1.66.7.mjs"));
+
+async function convertMov([file], progress) {
+  const { Input, BlobSource, QTFF, MP4, Output, Mp4OutputFormat, BufferTarget, Conversion } = await loadVideoTools();
+  const input = new Input({ source: new BlobSource(file), formats: [QTFF, MP4] });
+  try {
+    if (!await input.getPrimaryVideoTrack()) throw new Error("Choose a MOV file that contains video");
+    async function prepare(mode) {
+      const target = new BufferTarget();
+      const output = new Output({ format: new Mp4OutputFormat(), target });
+      const conversion = await Conversion.init({ input, output, copy: { mode }, showWarnings: false });
+      const complete = conversion.isValid && !conversion.discardedTracks.some(({ track }) => track.isVideoTrack() || track.isAudioTrack());
+      return { target, conversion, complete };
+    }
+    let result = await prepare("forced");
+    const copied = result.complete;
+    if (!copied) result = await prepare("preferred");
+    if (!result.complete) throw new Error("This browser cannot convert every video and audio track in this MOV");
+    result.conversion.onProgress = value => progress(Math.round(value * 95));
+    await result.conversion.execute();
+    return { blob: new Blob([result.target.buffer], { type: "video/mp4" }), filename: stem(file) + ".mp4",
+      summary: copied ? "Original video and audio copied" : "Converted at original resolution when supported" };
+  } finally { input.dispose(); }
+}
+
+function photoVideoOptions() {
+  photoVideoUI.duration = h("input", { class: "field", type: "number", min: "1", max: "30", value: "5", required: "" });
+  return imageToolSettings(h("label", {}, "Duration (seconds) ", photoVideoUI.duration),
+    h("p", { class: "fine" }, "Creates a silent video from one still photo at its original size. For Live Photo motion, use the paired MOV file."));
+}
+
+async function photoToMp4([file], progress) {
+  if (!photoVideoUI.duration.validity.valid) throw new Error("Enter a duration from 1 to 30 seconds");
+  const duration = photoVideoUI.duration.valueAsNumber;
+  const { CanvasSource, Output, Mp4OutputFormat, BufferTarget, QUALITY_VERY_HIGH, canEncodeVideo } = await loadVideoTools();
+  const image = matches(file, HEIC_ACCEPT)
+    ? await loadImage(await (await loadHeicDecoder()).heicTo({ blob: file, type: "image/png" }))
+    : await loadImage(file);
+  const canvas = document.createElement("canvas");
+  const target = new BufferTarget();
+  const output = new Output({ format: new Mp4OutputFormat(), target });
+  try {
+    const width = image.width + image.width % 2, height = image.height + image.height % 2;
+    if (width * height > MAX_CANVAS_PIXELS || width > 16000 || height > 16000) throw new Error("This photo is too large to encode at full size");
+    if (!await canEncodeVideo("avc", { width, height, bitrate: QUALITY_VERY_HIGH })) {
+      throw new Error("This browser cannot encode MP4 at these photo dimensions");
+    }
+    canvas.width = width; canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(image, 0, 0);
+    const source = new CanvasSource(canvas, { codec: "avc", bitrate: QUALITY_VERY_HIGH });
+    output.addVideoTrack(source);
+    await output.start();
+    for (let second = 0; second < duration; second++) {
+      await source.add(second, 1);
+      progress(Math.round((second + 1) / duration * 90));
+    }
+    await output.finalize();
+    return { blob: new Blob([target.buffer], { type: "video/mp4" }), filename: stem(file) + ".mp4",
+      summary: width + " × " + height + " pixels · " + duration + " seconds" };
+  } finally {
+    if (output.state === "started") await output.cancel();
+    image.close(); releaseCanvas(canvas);
+  }
+}
+
 const TOOLS = [
+  { id: "mov-to-mp4", title: "MOV to MP4", group: "video", blurb: "Convert MOV videos to MP4, preserving compatible video and audio without re-encoding.", accept: MOV_ACCEPT, fileTypes: "MOV up to 100 MB", multiple: false, action: "Convert to MP4", process: convertMov },
+  { id: "photo-to-mp4", title: "Photo to MP4", group: "video", blurb: "Create a high-quality still video from a HEIC, JPG, PNG, or WebP photo.", accept: HEIC_ACCEPT + "," + IMG_ACCEPT, fileTypes: "HEIC or HEIF up to 50 MB · JPG, PNG or WebP up to 25 MB", multiple: false, options: photoVideoOptions, action: "Create MP4", process: photoToMp4 },
   { id: "preeti-unicode-converter", title: "Preeti ↔ Nepali Unicode", group: "utility", comingSoon: true,
     blurb: "Coming soon. We’re checking conversion accuracy before reopening this tool.", render: preetiConverterForm },
 
@@ -3202,6 +3274,8 @@ const TOOLS = [
    ===================================================================== */
 function buildHome() {
   const searchTerms = {
+    "mov-to-mp4": "mov quicktime mp4 video live photo",
+    "photo-to-mp4": "heic heif jpg png webp photo still image video mp4",
     "preeti-unicode-converter": "preeti nepali unicode devanagari text legacy font",
     "black-and-white-photo": "black white grayscale greyscale monochrome desaturate photo",
     "heic-to-jpg": "heic heif iphone jpeg png convert",
@@ -3228,7 +3302,7 @@ function buildHome() {
     "sign-pdf": "signature autograph draw upload place electronic sign pdf"
   };
   const cards = TOOLS.filter(tool => !tool.comingSoon).map(tool => {
-    const category = tool.groups ? "PDF & Image" : { pdf: "PDF", img: "Image", utility: "Utility" }[tool.group];
+    const category = tool.groups ? "PDF & Image" : { pdf: "PDF", img: "Image", utility: "Utility", video: "Video" }[tool.group];
     const link = h("a", { class: "card " + tool.group, href: routeUrl(tool.id), "data-route": tool.id },
       h("div", { class: "card-top" }, iconEl(tool.id)),
       h("h3", {}, tool.title),
@@ -3248,7 +3322,7 @@ function buildHome() {
       search.focus();
     } }, "Reset search and filters"));
   let group = "all", matches = cards;
-  const categories = [["all", "All tools"], ["pdf", "PDF"], ["img", "Image"], ["utility", "Utilities"]];
+  const categories = [["all", "All tools"], ["pdf", "PDF"], ["img", "Image"], ["utility", "Utilities"], ["video", "Video"]];
   const filters = categories.map(([id, label]) => {
     return h("button", { type: "button", "aria-pressed": String(id === group), onclick: () => {
       group = id;
@@ -3305,6 +3379,8 @@ function buildTool(t) {
    SEO: per-route title, description, how-to text, FAQ and FAQ structured data
    ===================================================================== */
 const SEO = {
+ "mov-to-mp4": {"title":"Convert MOV to MP4 | Fileroom","desc":"Convert MOV videos to MP4, preserving compatible video and audio without re-encoding."},
+ "photo-to-mp4": {"title":"Convert HEIC and Photos to MP4 | Fileroom","desc":"Create a high-quality still video from a HEIC, JPG, PNG, or WebP photo."},
  "coming-soon": { label: "Coming Soon", title: "Coming Soon | Fileroom", desc: "See which Fileroom tools are in development.", sections: [] },
  "preeti-unicode-converter": { title: "Preeti ↔ Nepali Unicode – Coming Soon | Fileroom", desc: "Coming soon. We’re checking conversion accuracy before reopening this tool." },
  "black-and-white-photo": { title: "Convert Photos to Black & White | Fileroom", desc: "Turn color photos into grayscale and export full-resolution PNG or JPG files in your browser." },
@@ -3624,6 +3700,8 @@ function setSeo(id) {
    POLISH: icons, badges, toasts, copy-link
    ===================================================================== */
 const ICONS = {
+ "mov-to-mp4": "<rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"m10 9 5 3-5 3z\"/>",
+ "photo-to-mp4": "<rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"m10 9 5 3-5 3z\"/>",
   "preeti-unicode-converter": '<path d="M4 6h16m-8 0v12m-4 0h8M4 10V6m16 4V6"/>',
   "black-and-white-photo": '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>',
   "heic-to-jpg": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 12h10m-4-4 4 4-4 4"/>',

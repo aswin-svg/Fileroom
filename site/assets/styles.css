@@ -351,3 +351,5 @@ html:has(.mobile-menu[open]){overflow:hidden}
 .upcoming-tools{margin-top:20px}
 .upcoming-tools .card{min-height:0}
 @media(max-width:720px){.hero.home-hero{grid-template-columns:1fr}}
+.card.video{background:linear-gradient(145deg,var(--surface) 14%,var(--img-soft));--tone-c:var(--img)}
+.tool-panel.video-tool{--tone:var(--img);--on-tone:var(--on-img);--tool-tint:var(--img-soft)}
