@@ -3395,6 +3395,7 @@ async function photoToMp4([file], progress) {
   }
 }
 
+// Add new tools at the top so the directory can show them in release order.
 const TOOLS = [
   { id: "trim-video", title: "Trim Video", group: "video", blurb: "Drag to select a clip, preview it, and export an MP4 at the original quality.", accept: TRIM_VIDEO_ACCEPT, fileTypes: "MP4 or MOV up to 100 MB", options: trimVideoOptions, onFiles: trimVideoOnFiles, action: "Trim video", process: trimVideo },
   { id: "mov-to-mp4", title: "MOV to MP4", group: "video", blurb: "Convert MOV videos to MP4, preserving compatible video and audio without re-encoding.", accept: MOV_ACCEPT, fileTypes: "MOV up to 100 MB", multiple: false, action: "Convert to MP4", process: convertMov },
@@ -3544,7 +3545,11 @@ function buildHome() {
       h("span", { class: "kind" }, h("span", {}, category), h("span", { class: "card-arrow", "aria-hidden": "true" }, "→")));
     return { tool, link, keywords: (tool.title + " " + tool.blurb + " " + searchTerms[tool.id]).toLowerCase() };
   });
-  const grid = h("div", { class: "bento" }, cards.map(card => card.link));
+  const collator = new Intl.Collator("en", { sensitivity: "base" });
+  const alphabeticalCards = [...cards].sort((a, b) => collator.compare(a.tool.title, b.tool.title));
+  const sort = h("select", { class: "field", "aria-controls": "tool-grid" },
+    opt("latest", "Latest added"), opt("alphabetical", "A–Z"));
+  const grid = h("div", { class: "bento", id: "tool-grid" }, cards.map(card => card.link));
   const search = h("input", { type: "search", placeholder: "Try “merge PDF” or “QR code”", "aria-label": "Search tools", "aria-controls": "tool-directory" });
   const status = h("p", { class: "match-count", role: "status" }, cards.length + " tools");
   const empty = h("div", { class: "empty-search", hidden: "" },
@@ -3566,15 +3571,17 @@ function buildHome() {
 
   function refresh() {
     const terms = search.value.toLowerCase().match(/[a-z0-9]+/g) || [];
-    matches = cards.filter(({ tool, keywords }) =>
+    const sorted = sort.value === "alphabetical" ? alphabeticalCards : cards;
+    matches = sorted.filter(({ tool, keywords }) =>
       (group === "all" || (tool.groups || [tool.group]).includes(group)) && terms.every(term => keywords.includes(term)));
-    for (const card of cards) card.link.hidden = !matches.includes(card);
+    grid.replaceChildren(...matches.map(card => card.link));
     filters.forEach((filter, index) => filter.setAttribute("aria-pressed", String(group === categories[index][0])));
     empty.hidden = matches.length !== 0;
     status.textContent = matches.length === 1 ? "1 tool found" : matches.length + " tools found";
   }
 
   search.addEventListener("input", refresh);
+  sort.addEventListener("change", refresh);
   const form = h("form", { class: "tool-search", role: "search", onsubmit: event => {
     event.preventDefault();
     refresh();
@@ -3593,7 +3600,8 @@ function buildHome() {
     h("section", { class: "directory", id: "tool-directory", "aria-labelledby": "directory-title" },
       h("div", { class: "directory-head" }, h("h2", { id: "directory-title" }, "Browse tools"),
         h("div", { class: "tool-filters", role: "group", "aria-label": "Filter tools by category" }, filters)),
-      status, empty, grid));
+      h("div", { class: "directory-results" }, status, h("label", { class: "tool-sort" }, "Sort by", sort)),
+      empty, grid));
 }
 
 function buildTool(t) {
