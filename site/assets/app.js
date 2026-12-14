@@ -1222,120 +1222,120 @@ async function addWatermarks(files, onProgress) {
 }
 
 /* --- On-device background removal (U²-Netp + ONNX Runtime Web) --- */
-const ORT_BASE = assetUrl("background/", "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/");
-const BG_MODEL = assetUrl("background/u2netp.onnx");
-let backgroundSession;
-let backgroundEdge;
+const ORT_BASE = assetUrl("background/");
+const BG_MODEL_PARTS = [
+  [
+    "isnet-w8.part00",
+    "sha384-p3EhkNqMXnupsq8BCgkDQ4GuACywyx9ZA/jZ9Nf43vIXnLXm8a73qKLtRxZrgdn1"
+  ],
+  [
+    "isnet-w8.part01",
+    "sha384-iSIsnkribELyyI25siR0KLDcGt6RPIBilcoBs2UQHdusPdQghFrnArD+zhY+CpZw"
+  ],
+  [
+    "isnet-w8.part02",
+    "sha384-wjQpDEbROMiG+TEGAKXXbYxt27HAwrD3zlFwP0qkwHs+nqGyAyWcERZH6qbervQ9"
+  ]
+];
+const BG_EDGE = 1024;
+let backgroundSession, backgroundEdge, lastBackgroundMask;
 
 function backgroundOptions() {
-  backgroundEdge = h("input", { class: "placement-slider", type: "range", min: "0", max: "100", value: "50" });
-  const value = h("output", {}, "50%");
+  backgroundEdge = h("input", { class: "placement-slider", type: "range", min: "0", max: "100", value: "30" });
+  const value = h("output", {}, "30%");
   backgroundEdge.addEventListener("input", () => {
     value.textContent = backgroundEdge.value + "%";
     edited(backgroundEdge);
   });
   return h("div", { class: "opt-stack" },
     h("label", {}, "Edge cleanup ", value, backgroundEdge),
-    h("p", { class: "fine" }, "Lower it to keep hair and fine detail. Raise it to remove more leftover background. Adjust and run again to compare."),
-    h("p", { class: "fine" }, hostedAssets ? "Your images stay on your device." : "Your images stay on your device. The first run may download the processing runtime."));
+    h("p", { class: "fine" }, "Lower it to keep soft edges and fine detail. Raise it to remove faint leftover background."),
+    h("p", { class: "fine" }, "The first run downloads about 55 MiB of model and runtime files. Photos are processed on this device."));
 }
 
 function getBackgroundSession() {
-  if (!backgroundSession) {
-    backgroundSession = (async () => {
-      if (!window.ort && !await loadVerifiedScript(ORT_BASE + "ort.wasm.min.js", "sha384-epp8GDQUoLKx5qHa6SoDHKv7fSHILsEYk4uEsHdPRBztXEIVWCe/lhhrQJUBMZcf", "ort", 15000)) {
-        throw new Error("Could not load the background remover. Check your internet connection and try again");
-      }
-      let bytes;
-      if (hostedAssets) {
-        bytes = await fetch(BG_MODEL, {
-          credentials: "omit", signal: AbortSignal.timeout(45000), integrity: "sha384-UpjzLoU+lZEVpKFraDciVxXXwOeulVBvJo0I/V2HCFa+3IfH/NVWG+LnDKlaZDM4"
-        }).then(response => response.ok ? response.arrayBuffer() : null).catch(() => null);
-      } else {
-        bytes = vendorBytes("bgModel");
-      }
-      if (!bytes?.byteLength) throw new Error("Could not load the background removal model. Check your connection and retry");
-      ort.env.wasm.numThreads = 1;
-      ort.env.wasm.wasmPaths = ORT_BASE;
-      ort.env.wasm.initTimeout = 45000;
-      return ort.InferenceSession.create(bytes, { executionProviders: ["wasm"] }).catch(err => {
-        console.error("Background removal model initialization failed", err);
-        throw new Error("Could not start background removal. Check your connection or try a recent browser");
-      });
-    })().catch(err => {
-      backgroundSession = null;
-      throw err;
-    });
-  }
+  backgroundSession ??= (async () => {
+    if (!window.ort && !await loadVerifiedScript(ORT_BASE + "ort.wasm.min.js", "sha384-epp8GDQUoLKx5qHa6SoDHKv7fSHILsEYk4uEsHdPRBztXEIVWCe/lhhrQJUBMZcf", "ort", 20000)) {
+      throw new Error("Could not load the background remover runtime. Check your connection and retry");
+    }
+    const buffers = await Promise.all(BG_MODEL_PARTS.map(async ([name, integrity]) => {
+      const response = await fetch(ORT_BASE + name, { credentials: "omit", integrity, signal: AbortSignal.timeout(120000) });
+      if (!response.ok) throw new Error("Could not download the background model");
+      return response.arrayBuffer();
+    }));
+    const model = await new Blob(buffers).arrayBuffer();
+    ort.env.wasm.numThreads = 1;
+    ort.env.wasm.proxy = true;
+    ort.env.wasm.wasmPaths = ORT_BASE;
+    ort.env.wasm.initTimeout = 60000;
+    return ort.InferenceSession.create(model, { executionProviders: ["wasm"] });
+  })().catch(error => {
+    backgroundSession = null;
+    console.error("Could not load background removal", error);
+    throw new Error("Could not start background removal. Check your connection or try a recent browser");
+  });
   return backgroundSession;
 }
 
-async function removeBackground(bitmap, session, cleanup) {
-  const edge = 320, area = edge * edge;
-  const scale = edge / Math.max(bitmap.width, bitmap.height);
-  const sampleWidth = Math.max(1, Math.round(bitmap.width * scale));
-  const sampleHeight = Math.max(1, Math.round(bitmap.height * scale));
-  const left = Math.floor((edge - sampleWidth) / 2);
-  const top = Math.floor((edge - sampleHeight) / 2);
-  const sample = document.createElement("canvas"), canvas = document.createElement("canvas");
-  let input, outputs;
+async function inferBackgroundMask(bitmap, session) {
+  const edge = BG_EDGE, area = edge * edge;
+  const sample = document.createElement("canvas");
+  drawToCanvas(sample, bitmap, edge, edge, "image/jpeg", "#ffffff", false);
+  const rgba = sample.getContext("2d").getImageData(0, 0, edge, edge).data;
+  releaseCanvas(sample);
+  const data = new Float32Array(3 * area);
+  for (let index = 0; index < area; index++) {
+    for (let channel = 0; channel < 3; channel++) data[channel * area + index] = rgba[index * 4 + channel] / 255 - 0.5;
+  }
+  const input = new ort.Tensor("float32", data, [1, 3, edge, edge]);
+  let outputs;
   try {
-    sample.width = sample.height = edge;
-    const ctx = sample.getContext("2d", { willReadFrequently: true });
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, edge, edge);
-    ctx.drawImage(bitmap, left, top, sampleWidth, sampleHeight);
-    const pixels = ctx.getImageData(0, 0, edge, edge);
-    const rgb = pixels.data;
-    let brightest = 1;
-    for (let i = 0; i < rgb.length; i += 4) brightest = Math.max(brightest, rgb[i], rgb[i + 1], rgb[i + 2]);
-    const mean = [0.485, 0.456, 0.406], deviation = [0.229, 0.224, 0.225];
-    const inputData = new Float32Array(3 * area);
-    for (let i = 0; i < area; i++) {
-      for (let c = 0; c < 3; c++) inputData[c * area + i] = (rgb[i * 4 + c] / brightest - mean[c]) / deviation[c];
-    }
-    input = new ort.Tensor("float32", inputData, [1, 3, edge, edge]);
     const outputName = session.outputNames[0];
     outputs = await session.run({ [session.inputNames[0]]: input }, [outputName]);
-    const mask = outputs[outputName].data;
-    if (mask.length !== area) throw new Error("The background removal model returned an invalid mask");
-    let lo = Infinity, hi = -Infinity;
-    for (let y = top; y < top + sampleHeight; y++) {
-      for (let x = left; x < left + sampleWidth; x++) {
-        const value = mask[y * edge + x];
-        lo = Math.min(lo, value);
-        hi = Math.max(hi, value);
-      }
-    }
-    if (!Number.isFinite(lo) || hi - lo < 0.00001) throw new Error("No clear subject was detected. Try an image with a distinct foreground");
-    const floor = cleanup * 0.42;
-    const ceiling = 0.76 + cleanup * 0.16;
-    for (let i = 0; i < area; i++) {
-      const confidence = (mask[i] - lo) / (hi - lo);
-      const alpha = clamp((confidence - floor) / (ceiling - floor), 0, 1);
-      rgb[i * 4 + 3] = 255 * alpha * alpha * (3 - 2 * alpha);
-    }
+    const values = outputs[outputName].data;
+    if (values.length !== area) throw new Error("The model returned an invalid cutout");
+    let low = Infinity, high = -Infinity;
+    for (const value of values) { low = Math.min(low, value); high = Math.max(high, value); }
+    if (!Number.isFinite(low) || high - low < 0.00001) throw new Error("No clear subject was detected");
+    return Float32Array.from(values, value => (value - low) / (high - low));
+  } finally {
+    input.dispose();
+    if (outputs) Object.values(outputs).forEach(tensor => tensor.dispose());
+  }
+}
+
+async function exportBackgroundCutout(bitmap, mask, cleanup) {
+  const sample = document.createElement("canvas"), canvas = document.createElement("canvas");
+  try {
+    sample.width = sample.height = BG_EDGE;
+    const ctx = sample.getContext("2d");
+    const pixels = ctx.createImageData(BG_EDGE, BG_EDGE);
+    const floor = cleanup * 0.24, ceiling = 0.96;
+    for (let i = 0; i < mask.length; i++) pixels.data[i * 4 + 3] = 255 * clamp((mask[i] - floor) / (ceiling - floor), 0, 1);
     ctx.putImageData(pixels, 0, 0);
     drawToCanvas(canvas, bitmap, bitmap.width, bitmap.height, "image/png", "", false);
     const result = canvas.getContext("2d");
     result.globalCompositeOperation = "destination-in";
-    result.drawImage(sample, left, top, sampleWidth, sampleHeight, 0, 0, canvas.width, canvas.height);
+    result.drawImage(sample, 0, 0, canvas.width, canvas.height);
     return await toBlob(canvas, "image/png");
-  } finally {
-    input?.dispose();
-    if (outputs) Object.values(outputs).forEach(tensor => tensor.dispose());
-    releaseCanvas(sample);
-    releaseCanvas(canvas);
-  }
+  } finally { releaseCanvas(sample); releaseCanvas(canvas); }
+}
+
+function backgroundOnFiles(files) {
+  if (files.length !== 1 || lastBackgroundMask?.file !== files[0]) lastBackgroundMask = null;
 }
 
 async function removeBackgrounds(files, onProgress) {
   onProgress(1);
-  const cleanup = Number(backgroundEdge.value) / 100;
-  const session = await getBackgroundSession();
+  const cleanup = backgroundEdge.valueAsNumber / 100, single = files.length === 1;
   let firstOriginal;
   const result = await runBatch(files, onProgress, async (file, image) => {
-    const blob = await removeBackground(image, session, cleanup);
+    let mask = single && lastBackgroundMask?.file === file ? lastBackgroundMask.mask : null;
+    if (!mask) {
+      mask = await inferBackgroundMask(image, await getBackgroundSession());
+      if (single) lastBackgroundMask = { file, mask };
+    }
+    const blob = await exportBackgroundCutout(image, mask, cleanup);
     firstOriginal ??= file;
     return { blob, name: stem(file) + "-transparent.png" };
   }, "transparent-images");
@@ -3241,10 +3241,10 @@ const TOOLS = [
     accept: PDF_ACCEPT + "," + IMG_ACCEPT, multiple: true, action: "Apply watermark",
     options: watermarkOptions, onFiles: watermarkOnFiles, process: addWatermarks },
 
-  { id: "background-remover", title: "Background Remover", group: "img", comingSoon: true,
-    blurb: "Coming soon. We’re improving the quality of background removal.",
+  { id: "background-remover", title: "Background Remover", group: "img",
+    blurb: "Remove photo backgrounds in your browser and download a full-size transparent PNG.",
     accept: IMG_ACCEPT, multiple: true, action: "Remove background",
-    options: backgroundOptions,
+    options: backgroundOptions, onFiles: backgroundOnFiles,
     process: removeBackgrounds },
 
   { id: "jpg-to-pdf", title: "JPG to PDF", group: "pdf", groups: ["pdf", "img"],
@@ -3462,8 +3462,8 @@ const SEO = {
   faq: [["Does watermarking make PDF text unselectable?", "Existing PDF text remains selectable. The watermark is added as text."]]
  },
  "background-remover": {
-  title: "Background Remover – Coming Soon | Fileroom",
-  desc: "Coming soon. We’re improving the quality of background removal."
+  title: "Free Image Background Remover | Fileroom",
+  desc: "Remove photo backgrounds in your browser and download a full-size transparent PNG."
  },
 
  "home": {
