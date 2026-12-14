@@ -89,7 +89,7 @@ const matches = (f, accept) => accept.split(",").some(a => {
    process() must resolve to { blob, filename }.
    ===================================================================== */
 const uploaderInputs = new Map();
-const fileLimit = file => (matches(file, MOV_ACCEPT) ? 100 : isPdfFile(file) || matches(file, HEIC_ACCEPT) ? 50 : 25) * 1024 * 1024;
+const fileLimit = file => (matches(file, TRIM_VIDEO_ACCEPT) ? 100 : isPdfFile(file) || matches(file, HEIC_ACCEPT) ? 50 : 25) * 1024 * 1024;
 
 function createUploader(cfg) {
   let files = [], result = null, busy = false;
@@ -3184,6 +3184,8 @@ function preetiConverterForm() {
 
 
 const MOV_ACCEPT = ".mov,video/quicktime";
+const TRIM_VIDEO_ACCEPT = MOV_ACCEPT + ",.mp4,video/mp4";
+const trimVideoUI = {};
 const photoVideoUI = {};
 const loadVideoTools = () => import(assetUrl("vendor/mediabunny-1.66.7.mjs"));
 
@@ -3207,6 +3209,147 @@ async function convertMov([file], progress) {
     await result.conversion.execute();
     return { blob: new Blob([result.target.buffer], { type: "video/mp4" }), filename: stem(file) + ".mp4",
       summary: copied ? "Original video and audio copied" : "Converted at original resolution when supported" };
+  } finally { input.dispose(); }
+}
+
+function trimTime(seconds) {
+  const hundredths = Math.round(seconds * 100);
+  const minutes = Math.floor(hundredths / 6000);
+  return minutes + ":" + (hundredths % 6000 / 100).toFixed(2).padStart(5, "0");
+}
+
+function trimVideoOptions() {
+  const ui = trimVideoUI;
+  ui.video = h("video", { class: "trim-video-player", controls: "", playsinline: "", preload: "auto", hidden: "", "aria-label": "Video preview" });
+  ui.start = h("input", { type: "range", min: "0", step: "any" });
+  ui.end = h("input", { type: "range", min: "0", step: "any" });
+  ui.status = h("p", { class: "fine editor-info", role: "status" });
+  const startTime = h("span"), endTime = h("span");
+  const length = h("p", { class: "fine editor-info" });
+  const preview = h("button", { class: "btn", type: "button" }, "Play selection");
+  const paint = () => {
+    startTime.textContent = trimTime(ui.start.valueAsNumber);
+    endTime.textContent = trimTime(ui.end.valueAsNumber);
+    ui.start.setAttribute("aria-valuetext", startTime.textContent);
+    ui.end.setAttribute("aria-valuetext", endTime.textContent);
+    length.textContent = "Selected length: " + trimTime(ui.end.valueAsNumber - ui.start.valueAsNumber);
+  };
+  ui.pause = () => {
+    cancelAnimationFrame(ui.frame);
+    ui.video.pause();
+  };
+  const seek = seconds => {
+    if (ui.video.seeking) {
+      ui.pendingSeek = seconds;
+    } else {
+      ui.pendingSeek = null;
+      ui.video.currentTime = seconds;
+    }
+  };
+  ui.video.addEventListener("seeked", () => {
+    if (ui.pendingSeek !== null) seek(ui.pendingSeek);
+  });
+  ui.video.addEventListener("loadedmetadata", () => {
+    const duration = ui.video.duration;
+    if (!Number.isFinite(duration) || duration <= 0 || !ui.video.videoWidth) {
+      ui.status.textContent = "Choose an MP4 or MOV file with a playable video track.";
+      return;
+    }
+    ui.start.max = ui.end.max = String(duration);
+    ui.start.value = "0";
+    ui.end.value = String(duration);
+    paint();
+    ui.status.textContent = "";
+    ui.video.hidden = ui.editor.hidden = false;
+  });
+  ui.video.addEventListener("error", () => {
+    ui.video.hidden = ui.editor.hidden = true;
+    if (ui.file) ui.status.textContent = "This browser cannot preview this video. Try a compatible MP4 or MOV.";
+  });
+  for (const handle of [ui.start, ui.end]) {
+    handle.addEventListener("input", () => {
+      ui.pause();
+      const gap = Math.min(0.05, ui.video.duration);
+      if (handle === ui.start) ui.start.value = String(Math.min(ui.start.valueAsNumber, ui.end.valueAsNumber - gap));
+      else ui.end.value = String(Math.max(ui.end.valueAsNumber, ui.start.valueAsNumber + gap));
+      seek(handle.valueAsNumber);
+      paint();
+      edited(handle);
+    });
+  }
+  preview.addEventListener("click", async () => {
+    ui.pause();
+    const file = ui.file;
+    const end = ui.end.valueAsNumber;
+    seek(ui.start.valueAsNumber);
+    try {
+      await ui.video.play();
+      if (file !== ui.file || ui.video.paused) return;
+      const stopAtEnd = () => {
+        if (ui.video.paused) return;
+        if (!ui.video.seeking && ui.video.currentTime >= end) {
+          ui.pause();
+          ui.video.currentTime = end;
+        } else {
+          ui.frame = requestAnimationFrame(stopAtEnd);
+        }
+      };
+      ui.frame = requestAnimationFrame(stopAtEnd);
+    } catch {
+      if (file === ui.file && ui.video.error) ui.status.textContent = "This video cannot play in your browser.";
+    }
+  });
+  ui.editor = h("div", { class: "trim-video-editor", hidden: "" },
+    h("label", {}, h("span", {}, "Start", startTime), ui.start),
+    h("label", {}, h("span", {}, "End", endTime), ui.end),
+    h("div", { class: "actions" }, preview, length),
+    h("p", { class: "fine editor-info" }, "The exported clip keeps the original video and audio. The start may move forward to the next keyframe."));
+  return h("div", { class: "opt-stack" }, ui.video, ui.editor, ui.status);
+}
+
+function trimVideoOnFiles([file]) {
+  const ui = trimVideoUI;
+  if (ui.file === file) return;
+  ui.pause();
+  ui.file = file;
+  ui.pendingSeek = null;
+  ui.video.hidden = ui.editor.hidden = true;
+  ui.video.removeAttribute("src");
+  if (ui.url) URL.revokeObjectURL(ui.url);
+  ui.url = file ? URL.createObjectURL(file) : null;
+  ui.status.textContent = file ? "Loading video preview…" : "";
+  if (ui.url) ui.video.src = ui.url;
+  else ui.video.load();
+}
+
+async function trimVideo([file], progress) {
+  const ui = trimVideoUI;
+  if (ui.editor.hidden || ui.file !== file) throw new Error("Wait for a playable video preview before trimming");
+  ui.pause();
+  const start = ui.start.valueAsNumber, end = ui.end.valueAsNumber;
+  const { Input, BlobSource, MP4, QTFF, EncodedPacketSink, Output, Mp4OutputFormat, BufferTarget, Conversion } = await loadVideoTools();
+  const input = new Input({ source: new BlobSource(file), formats: [MP4, QTFF] });
+  try {
+    const video = await input.getPrimaryVideoTrack();
+    if (!video) throw new Error("Choose a file with a video track");
+    const sink = new EncodedPacketSink(video);
+    const options = { verifyKeyPackets: true };
+    const origin = await input.getFirstTimestamp();
+    const from = origin + start, to = origin + end;
+    let key = await sink.getKeyPacket(from + 0.000001, options) ?? await sink.getFirstKeyPacket(options);
+    if (key && key.timestamp < from - 0.000001) key = await sink.getNextKeyPacket(key, options);
+    if (!key || key.timestamp >= to) throw new Error("This selection contains no video keyframe. Move the start earlier or the end later.");
+    const target = new BufferTarget();
+    const output = new Output({ format: new Mp4OutputFormat(), target });
+    const conversion = await Conversion.init({ input, output, trim: { start: key.timestamp, end: to },
+      copy: { mode: "forced", boundaryPolicy: "shrink" }, showWarnings: false });
+    if (!conversion.isValid || conversion.discardedTracks.some(({ track }) => track.isVideoTrack() || track.isAudioTrack())) {
+      throw new Error("This video or audio format can’t be copied into MP4 at the selected cut points.");
+    }
+    conversion.onProgress = value => progress(Math.round(value * 95));
+    await conversion.execute();
+    return { blob: new Blob([target.buffer], { type: "video/mp4" }), filename: stem(file) + "-trimmed.mp4",
+      dlLabel: "Download MP4", summary: trimTime(key.timestamp - origin) + "–" + trimTime(end) + " · Original video and audio copied" };
   } finally { input.dispose(); }
 }
 
@@ -3253,6 +3396,7 @@ async function photoToMp4([file], progress) {
 }
 
 const TOOLS = [
+  { id: "trim-video", title: "Trim Video", group: "video", blurb: "Drag to select a clip, preview it, and export an MP4 at the original quality.", accept: TRIM_VIDEO_ACCEPT, fileTypes: "MP4 or MOV up to 100 MB", options: trimVideoOptions, onFiles: trimVideoOnFiles, action: "Trim video", process: trimVideo },
   { id: "mov-to-mp4", title: "MOV to MP4", group: "video", blurb: "Convert MOV videos to MP4, preserving compatible video and audio without re-encoding.", accept: MOV_ACCEPT, fileTypes: "MOV up to 100 MB", multiple: false, action: "Convert to MP4", process: convertMov },
   { id: "photo-to-mp4", title: "Photo to MP4", group: "video", blurb: "Create a high-quality still video from a HEIC, JPG, PNG, or WebP photo.", accept: HEIC_ACCEPT + "," + IMG_ACCEPT, fileTypes: "HEIC or HEIF up to 50 MB · JPG, PNG or WebP up to 25 MB", multiple: false, options: photoVideoOptions, action: "Create MP4", process: photoToMp4 },
   { id: "preeti-unicode-converter", title: "Preeti ↔ Nepali Unicode", group: "utility", comingSoon: true,
@@ -3363,6 +3507,7 @@ const TOOLS = [
    ===================================================================== */
 function buildHome() {
   const searchTerms = {
+    "trim-video": "trim cut shorten clip video mp4 mov",
     "mov-to-mp4": "mov quicktime mp4 video live photo",
     "photo-to-mp4": "heic heif jpg png webp photo still image video mp4",
     "preeti-unicode-converter": "preeti nepali unicode devanagari text legacy font",
@@ -3468,6 +3613,7 @@ function buildTool(t) {
    SEO: per-route title, description, how-to text, FAQ and FAQ structured data
    ===================================================================== */
 const SEO = {
+ "trim-video": {"title":"Trim Video Without Losing Quality | Fileroom","desc":"Drag to select a clip, preview it, and export an MP4 at the original quality."},
  "mov-to-mp4": {"title":"Convert MOV to MP4 | Fileroom","desc":"Convert MOV videos to MP4, preserving compatible video and audio without re-encoding."},
  "photo-to-mp4": {"title":"Convert HEIC and Photos to MP4 | Fileroom","desc":"Create a high-quality still video from a HEIC, JPG, PNG, or WebP photo."},
  "coming-soon": { label: "Coming Soon", title: "Coming Soon | Fileroom", desc: "See which Fileroom tools are in development.", sections: [] },
@@ -3789,6 +3935,7 @@ function setSeo(id) {
    POLISH: icons, badges, toasts, copy-link
    ===================================================================== */
 const ICONS = {
+ "trim-video": "<rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"m10 9 5 3-5 3z\"/>",
  "mov-to-mp4": "<rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"m10 9 5 3-5 3z\"/>",
  "photo-to-mp4": "<rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><path d=\"m10 9 5 3-5 3z\"/>",
   "preeti-unicode-converter": '<path d="M4 6h16m-8 0v12m-4 0h8M4 10V6m16 4V6"/>',
@@ -3973,6 +4120,7 @@ function show() {
   const want = Object.hasOwn(ALIAS, raw) ? ALIAS[raw] : raw;
   const id = isRoute(want) ? want : "home";
   if (legacy && (legacy === "home" || isRoute(want))) writeRoute("replaceState", id);
+  if (activeRoute === "trim-video" && id !== activeRoute) trimVideoUI.pause();
   ensureView(id);
   views.forEach((el, key) => { el.hidden = key !== id; });
   const cur = views.get(id);
