@@ -2146,17 +2146,19 @@ function dateConverterForm() {
 
 const passportUI = {};
 const PASSPORT_WIDTH = 35, PASSPORT_HEIGHT = 45;
-const PASSPORT_SHEET = { width: 210, height: 297, columns: 5, rows: 6, gap: 3 };
+const PASSPORT_SHEET = { width: 210, height: 297, gap: 3 };
+const PASSPORT_COLUMNS = { 8: 4, 10: 5, 12: 4, 16: 4, 30: 5 };
 
 function passportOptions() {
   const range = (min, max, value) => h("input", { type: "range", min, max, value, class: "placement-slider" });
   passportUI.x = range(0, 100, 50);
   passportUI.y = range(0, 100, 50);
   passportUI.zoom = range(100, 250, 100);
-  passportUI.format = h("select", { class: "field" }, opt("png", "Single photo (PNG)"), opt("a4", "30 copies on A4 (PDF)"));
+  passportUI.format = h("select", { class: "field" }, opt("png", "Single photo (PNG)"), ...[30, 16, 12, 10, 8].map(count => opt(String(count), count + " copies on A4 (PDF)")));
   passportUI.canvas = h("canvas", { class: "passport-preview passport-portrait", role: "img", "aria-label": "Passport photo crop preview" });
-  passportUI.sheet = h("canvas", { class: "passport-preview", role: "img", "aria-label": "A4 sheet preview with 30 copies" });
-  passportUI.sheetFigure = h("figure", { hidden: "" }, passportUI.sheet, h("figcaption", {}, "A4 sheet · 30 copies"));
+  passportUI.sheet = h("canvas", { class: "passport-preview", role: "img", "aria-label": "A4 sheet preview" });
+  passportUI.sheetCaption = h("figcaption");
+  passportUI.sheetFigure = h("figure", { hidden: "" }, passportUI.sheet, passportUI.sheetCaption);
   passportUI.layout = h("div", { class: "passport-layout", hidden: "" },
     h("figure", {}, passportUI.canvas, h("figcaption", {}, "Single photo · 35 × 45 mm")), passportUI.sheetFigure);
   passportUI.info = h("p", { class: "fine editor-info", role: "status" });
@@ -2220,9 +2222,10 @@ function refreshPassportPreview() {
   passportUI.controls.hidden = passportUI.layout.hidden = !passportUI.image;
   if (passportUI.layout.hidden) return;
   drawPassportCrop(passportUI.canvas, passportUI.image, PASSPORT_WIDTH * 5, PASSPORT_HEIGHT * 5);
-  passportUI.sheetFigure.hidden = passportUI.format.value !== "a4";
+  passportUI.sheetFigure.hidden = passportUI.format.value === "png";
   if (passportUI.sheetFigure.hidden) return;
   const sheet = passportUI.sheet;
+  passportUI.sheetCaption.textContent = "A4 sheet · " + passportUI.format.value + " copies";
   sheet.width = PASSPORT_SHEET.width * 2;
   sheet.height = PASSPORT_SHEET.height * 2;
   const ctx = sheet.getContext("2d");
@@ -2234,10 +2237,12 @@ function refreshPassportPreview() {
 }
 
 function passportSheetPositions() {
-  const { width, height, columns, rows, gap } = PASSPORT_SHEET;
+  const count = Number(passportUI.format.value), columns = PASSPORT_COLUMNS[count];
+  const rows = count / columns;
+  const { width, height, gap } = PASSPORT_SHEET;
   const left = (width - columns * PASSPORT_WIDTH - (columns - 1) * gap) / 2;
   const top = (height - rows * PASSPORT_HEIGHT - (rows - 1) * gap) / 2;
-  return Array.from({ length: columns * rows }, (_, index) => [
+  return Array.from({ length: count }, (_, index) => [
     left + index % columns * (PASSPORT_WIDTH + gap),
     top + Math.floor(index / columns) * (PASSPORT_HEIGHT + gap)
   ]);
@@ -3187,7 +3192,7 @@ const TOOLS = [
     onFiles: collageOnFiles, action: "Create collage", process: makeCollage },
 
   { id: "passport-photo-maker", title: "Passport Size Photo Maker", group: "utility",
-    blurb: "Make a 35 × 45 mm photo or a printable A4 sheet with 30 copies.",
+    blurb: "Make a 35 × 45 mm photo or a printable A4 sheet with up to 30 copies.",
     accept: IMG_ACCEPT, multiple: false, options: passportOptions, onFiles: passportOnFiles, action: "Create photo", process: makePassportPhoto },
   { id: "pdf-page-numbers", title: "PDF Page Numbers", group: "pdf",
     blurb: "Add page numbers where you want them and optionally skip the cover.",
@@ -3393,7 +3398,7 @@ const SEO = {
  },
  "passport-photo-maker": {
   title: "Passport Size Photo Maker | Fileroom",
-  desc: "Frame a 35 × 45 mm passport-size photo and download a PNG or an A4 sheet with 30 copies."
+  desc: "Frame a 35 × 45 mm passport-size photo and download a PNG or an A4 sheet with 8, 10, 12, 16, or 30 copies."
  },
  "pdf-page-numbers": {
   title: "Add Page Numbers to a PDF | Fileroom",
