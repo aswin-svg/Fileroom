@@ -365,3 +365,10 @@ html:has(.mobile-menu[open]){overflow:hidden}
 .trim-video-editor input[type=range]{display:block;width:100%;min-width:0;min-height:36px;margin:0;accent-color:var(--img);cursor:grab}
 .trim-video-editor .actions{align-items:center;gap:12px}
 .trim-video-player[hidden],.trim-video-editor[hidden]{display:none}
+
+.tool-list{display:grid;gap:8px}
+.tool-list .card{display:grid;grid-template-columns:40px minmax(0,1fr) auto;align-items:center;gap:12px;min-height:76px;padding:12px 16px;border-radius:12px;background:var(--surface);transform:none}
+.tool-list .card-top,.tool-list .card .kind{margin:0}
+.tool-list .card h3{font-size:1.05rem}
+.tool-list .card p{margin-top:3px;font-size:.875rem}
+@media(max-width:560px){.tool-list .card{padding:10px 12px;gap:8px}.tool-list .kind>span:first-child{display:none}}

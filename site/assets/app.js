@@ -1992,8 +1992,8 @@ function joinPdfText(items) {
   return result.trim();
 }
 
-async function extractText(files, progress) {
-  const file = files[0], language = ocrUI.language.value, forceScan = ocrUI.mode.value === "scan";
+async function extractText([file], progress, settings = ocrUI) {
+  const language = settings.language.value, forceScan = settings.mode?.value === "scan";
   let worker;
   async function recognize(canvas) {
     worker ||= await createOcrWorker(language);
@@ -2025,6 +2025,7 @@ async function extractText(files, progress) {
           }
           progress(Math.round(n / source.numPages * 95));
         }
+        if (settings.returnPages) return sections;
         if (!sections.some(Boolean)) return "";
         return sections.length === 1 ? sections[0] :
           sections.map((value, index) => "Page " + (index + 1) + "\n" + (value || "[No readable text]")).join("\n\n");
@@ -2044,12 +2045,49 @@ async function extractText(files, progress) {
   } finally {
     if (worker) await worker.terminate();
   }
+  if (settings.returnPages) return text;
   if (!text) throw new Error("No readable text was found. Try a sharper image or a different OCR language");
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
   progress(100);
   return { text, blob, filename: stem(file) + "-text.txt", dlLabel: "Download text", summary: text.trim().split(/\s+/).length + " words" };
 }
 
+
+const wordSettings = { returnPages: true };
+function pdfWordOptions() {
+  wordSettings.language = h("select", { class: "field" }, opt("eng", "English"),
+    opt("spa", "Spanish"), opt("fra", "French"), opt("deu", "German"), opt("por", "Portuguese"));
+  wordSettings.language.addEventListener("change", () => edited(wordSettings.language));
+  return h("div", { class: "opt-stack" }, h("label", {}, "Scanned page language ", wordSettings.language),
+    h("p", { class: "fine" }, "Exports editable text. Scanned pages use OCR. Images, tables, and the original layout are not preserved."));
+}
+
+async function pdfToWord(files, progress) {
+  await requireLibrary("JSZip");
+  const pages = await extractText(files, progress, wordSettings);
+  if (!pages.some(Boolean)) throw new Error("No readable text was found. Try a clearer PDF or another OCR language.");
+  const escapeText = value => value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "")
+    .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const body = pages.map(page => page.split(/\r?\n/).map(line =>
+    '<w:p><w:r><w:t xml:space="preserve">' + escapeText(line) + "</w:t></w:r></w:p>"
+  ).join("")).join('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
+  const mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  const zip = new JSZip();
+  zip.file("[Content_Types].xml",
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Override PartName="/word/document.xml" ContentType="' + mime + '.main+xml"/></Types>');
+  zip.file("_rels/.rels",
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+  zip.file("word/document.xml",
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+    body + "</w:body></w:document>");
+  const blob = await zip.generateAsync({ type: "blob", mimeType: mime, compression: "DEFLATE" });
+  const blanks = pages.filter(page => !page).length;
+  return { blob, filename: stem(files[0]) + ".docx", dlLabel: "Download Word file",
+    summary: pages.length + " PDF pages processed" + (blanks ? " · " + blanks + " with no readable text" : "") };
+}
 
 function qrCodeForm() {
   const text = h("textarea", { class: "field", rows: "4", required: "", placeholder: "https://example.com" });
@@ -3397,6 +3435,7 @@ async function photoToMp4([file], progress) {
 
 // Add new tools at the top so the directory can show them in release order.
 const TOOLS = [
+  { id: "pdf-to-word", title: "PDF to Word", group: "pdf", blurb: "Convert PDF text and scanned pages into an editable Word document.", accept: PDF_ACCEPT, multiple: false, options: pdfWordOptions, action: "Convert to Word", process: pdfToWord },
   { id: "trim-video", title: "Trim Video", group: "video", blurb: "Drag to select a clip, preview it, and export an MP4 at the original quality.", accept: TRIM_VIDEO_ACCEPT, fileTypes: "MP4 or MOV up to 100 MB", options: trimVideoOptions, onFiles: trimVideoOnFiles, action: "Trim video", process: trimVideo },
   { id: "mov-to-mp4", title: "MOV to MP4", group: "video", blurb: "Convert MOV videos to MP4, preserving compatible video and audio without re-encoding.", accept: MOV_ACCEPT, fileTypes: "MOV up to 100 MB", multiple: false, action: "Convert to MP4", process: convertMov },
   { id: "photo-to-mp4", title: "Photo to MP4", group: "video", blurb: "Create a high-quality still video from a HEIC, JPG, PNG, or WebP photo.", accept: HEIC_ACCEPT + "," + IMG_ACCEPT, fileTypes: "HEIC or HEIF up to 50 MB · JPG, PNG or WebP up to 25 MB", multiple: false, options: photoVideoOptions, action: "Create MP4", process: photoToMp4 },
@@ -3527,6 +3566,7 @@ function buildHome() {
     "compress-image": "photo picture jpg png webp reduce shrink smaller",
     "resize-image": "photo picture pixels dimensions crop",
     "convert-image": "photo picture jpeg jpg png webp change format",
+    "pdf-to-word": "docx microsoft word editable document scanned ocr",
     "pdf-to-jpg": "pdf jpeg image picture export convert pages",
     "watermark": "stamp label text overlay pdf image photo",
     "background-remover": "cutout cut out isolate subject erase transparent background photo",
@@ -3540,8 +3580,7 @@ function buildHome() {
     const category = tool.groups ? "PDF & Image" : { pdf: "PDF", img: "Image", utility: "Utility", video: "Video" }[tool.group];
     const link = h("a", { class: "card " + tool.group, href: routeUrl(tool.id), "data-route": tool.id },
       h("div", { class: "card-top" }, iconEl(tool.id)),
-      h("h3", {}, tool.title),
-      h("p", {}, tool.blurb),
+      h("div", {}, h("h3", {}, tool.title), h("p", {}, tool.blurb)),
       h("span", { class: "kind" }, h("span", {}, category), h("span", { class: "card-arrow", "aria-hidden": "true" }, "→")));
     return { tool, link, keywords: (tool.title + " " + tool.blurb + " " + searchTerms[tool.id]).toLowerCase() };
   });
@@ -3549,7 +3588,7 @@ function buildHome() {
   const alphabeticalCards = [...cards].sort((a, b) => collator.compare(a.tool.title, b.tool.title));
   const sort = h("select", { class: "field", "aria-controls": "tool-grid" },
     opt("latest", "Latest added"), opt("alphabetical", "A–Z"));
-  const grid = h("div", { class: "bento", id: "tool-grid" }, cards.map(card => card.link));
+  const grid = h("div", { class: "tool-list", id: "tool-grid" }, cards.map(card => card.link));
   const search = h("input", { type: "search", placeholder: "Try “merge PDF” or “QR code”", "aria-label": "Search tools", "aria-controls": "tool-directory" });
   const status = h("p", { class: "match-count", role: "status" }, cards.length + " tools");
   const empty = h("div", { class: "empty-search", hidden: "" },
@@ -3621,6 +3660,7 @@ function buildTool(t) {
    SEO: per-route title, description, how-to text, FAQ and FAQ structured data
    ===================================================================== */
 const SEO = {
+ "pdf-to-word": { title: "Convert PDF to Word | Fileroom", desc: "Convert PDF text and scanned pages into an editable Word document." },
  "trim-video": {"title":"Trim Video Without Losing Quality | Fileroom","desc":"Drag to select a clip, preview it, and export an MP4 at the original quality."},
  "mov-to-mp4": {"title":"Convert MOV to MP4 | Fileroom","desc":"Convert MOV videos to MP4, preserving compatible video and audio without re-encoding."},
  "photo-to-mp4": {"title":"Convert HEIC and Photos to MP4 | Fileroom","desc":"Create a high-quality still video from a HEIC, JPG, PNG, or WebP photo."},
@@ -3961,6 +4001,7 @@ const ICONS = {
   "extract-text": '<path d="M4 8V4h4m8 0h4v4m0 8v4h-4m-8 0H4v-4M8 9h8m-8 3h8m-8 3h5"/>',
   "sign-pdf": '<path d="M4 20h16M5 16l2-5L16 2l5 5-9 9-5 2zm8-11 5 5"/>',
   "jpg-to-pdf": '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5"/><path d="M8 17l3-4 2 2 2-2 2 4z"/>',
+  "pdf-to-word": '<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M13 2v7h7M7 13h10M7 17h10"/>',
   "pdf-to-jpg": '<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M13 2v7h7M7 17l3-3 3 3 2-2 2 2"/>',
   "watermark": '<path d="M4 20h16M7 5h10M12 5v12M9 17h6"/>',
   "background-remover": '<rect x="3" y="3" width="18" height="18" rx="3" stroke-dasharray="3 3"/><circle cx="12" cy="9" r="2"/><path d="M8 17a4 4 0 0 1 8 0"/>',
