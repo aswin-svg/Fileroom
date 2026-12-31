@@ -3577,18 +3577,17 @@ function buildHome() {
     "sign-pdf": "signature autograph draw upload place electronic sign pdf"
   };
   const cards = TOOLS.filter(tool => !tool.comingSoon).map(tool => {
-    const category = tool.groups ? "PDF & Image" : { pdf: "PDF", img: "Image", utility: "Utility", video: "Video" }[tool.group];
     const link = h("a", { class: "card " + tool.group, href: routeUrl(tool.id), "data-route": tool.id },
-      h("div", { class: "card-top" }, iconEl(tool.id)),
+      iconEl(tool.id),
       h("div", {}, h("h3", {}, tool.title), h("p", {}, tool.blurb)),
-      h("span", { class: "kind" }, h("span", {}, category), h("span", { class: "card-arrow", "aria-hidden": "true" }, "→")));
+      h("span", { class: "tool-chevron", "aria-hidden": "true" }));
     return { tool, link, keywords: (tool.title + " " + tool.blurb + " " + searchTerms[tool.id]).toLowerCase() };
   });
   const collator = new Intl.Collator("en", { sensitivity: "base" });
   const alphabeticalCards = [...cards].sort((a, b) => collator.compare(a.tool.title, b.tool.title));
   const sort = h("select", { class: "field", "aria-controls": "tool-grid" },
     opt("latest", "Latest added"), opt("alphabetical", "A–Z"));
-  const grid = h("div", { class: "tool-list", id: "tool-grid" }, cards.map(card => card.link));
+  const grid = h("div", { class: "tool-grid", id: "tool-grid" }, cards.map(card => card.link));
   const search = h("input", { type: "search", placeholder: "Try “merge PDF” or “QR code”", "aria-label": "Search tools", "aria-controls": "tool-directory" });
   const status = h("p", { class: "match-count", role: "status" }, cards.length + " tools");
   const empty = h("div", { class: "empty-search", hidden: "" },
