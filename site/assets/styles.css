@@ -378,3 +378,8 @@ html:has(.mobile-menu[open]){overflow:hidden}
   transform:rotate(45deg);color:var(--muted)}
 @media(max-width:950px){.tool-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:580px){.tool-grid{grid-template-columns:1fr;grid-auto-rows:auto;gap:8px}.tool-grid .card{min-height:82px;padding:13px}}
+
+.word-pdf-preview{display:grid;justify-items:center;gap:12px;padding:16px;border-radius:14px;background:var(--surface-2)}
+.word-pdf-preview h2{margin:0;font-size:1.1rem}
+.word-pdf-preview .actions{align-items:center;justify-content:center;gap:10px}
+.word-pdf-preview canvas{display:block;width:auto;max-width:100%;height:auto;box-shadow:0 3px 14px var(--hair)}

@@ -31,5 +31,6 @@
   "mov-to-mp4",
   "photo-to-mp4",
   "trim-video",
-  "pdf-to-word"
+  "pdf-to-word",
+  "word-to-pdf"
 ]

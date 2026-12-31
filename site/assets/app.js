@@ -112,6 +112,7 @@ function createUploader(cfg) {
   const clear  = h("button", { class: "btn", type: "button" }, "Clear files");
   const dl     = h("button", { class: "btn dl", type: "button" }, "Download result");
   const summary = h("p", { class: "summary result-summary" });
+  const resultPreview = cfg.previewResult ? h("div", { hidden: "" }) : null;
   const resultActions = h("div", { class: "result-actions", hidden: "" }, dl, summary);
   const optsEl = h("fieldset", { class: "opts" }, h("legend", {}, "Settings"),
     typeof cfg.options === "function" ? cfg.options() : cfg.options);
@@ -148,7 +149,7 @@ function createUploader(cfg) {
     cutoutImage, h("figcaption", {}, "Checkerboard areas are transparent in the downloaded PNG."), compare);
   const uploader = h("div", { class: "uploader" },
     input, zone, alert, list, optsEl, track, status,
-    h("div", { class: "actions" }, run, clear), resultActions, ...(cutout ? [cutout] : []), textResult, workflow);
+    h("div", { class: "actions" }, run, clear), resultPreview, resultActions, ...(cutout ? [cutout] : []), textResult, workflow);
 
   function warn(message = "") {
     alert.textContent = message;
@@ -187,7 +188,7 @@ function createUploader(cfg) {
     status.textContent = p > 0 && p < 100 ? "Working… " + p + "%" : status.textContent;
   };
 
-  let previewBlob;
+  let previewBlob, displayedResult;
   function render() {
     list.replaceChildren(...files.map((f, i) =>
       h("li", {}, h("span", { class: "name" }, f.name), h("span", { class: "size" }, result?.sizes?.[i] != null ? fmt(f.size) + " → " + fmt(result.sizes[i]) : fmt(f.size)), rowTools(i), ...(result?.targetNotes?.[i] ? [h("span", { class: "fine target-note" }, result.targetNotes[i])] : []))));
@@ -198,6 +199,11 @@ function createUploader(cfg) {
     clear.disabled = busy || !files.length;
     dl.disabled    = busy || !result;
     resultActions.hidden = !result;
+    if (resultPreview && result !== displayedResult) {
+      displayedResult = result;
+      resultPreview.replaceChildren(...(result ? [cfg.previewResult(result)] : []));
+      resultPreview.hidden = !result;
+    }
     track.hidden = !busy;
     summary.textContent = result && result.summary ? result.summary : "";
     dl.textContent = result && result.dlLabel ? result.dlLabel : "Download result";
@@ -2054,6 +2060,108 @@ async function extractText([file], progress, settings = ocrUI) {
 
 
 const wordSettings = { returnPages: true };
+const WORD_ACCEPT = ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const WORD_ENGINE = "word-engine-v020/";
+
+async function renderWordLocally(file) {
+  if (typeof WebAssembly.Suspending !== "function" || typeof DecompressionStream !== "function") {
+    throw new Error("Use a current version of Chrome or Edge to convert Word files on this device.");
+  }
+  const bytes = await file.arrayBuffer();
+  await requireLibrary("JSZip");
+  const packageFiles = await JSZip.loadAsync(bytes).catch(() => null);
+  if (!packageFiles?.file("[Content_Types].xml") || !packageFiles.file("word/document.xml")) {
+    throw new Error("Choose a valid, unprotected DOCX file. Open the document in Word and save a DOCX copy if needed.");
+  }
+  const origin = location.origin;
+  const frame = h("iframe", { hidden: "", title: "Local Word conversion engine" });
+  const id = globalThis.crypto.randomUUID();
+  const engine = new URL(assetUrl(WORD_ENGINE), location.href);
+  const result = new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timeout);
+      window.removeEventListener("message", receive);
+      frame.remove();
+    };
+    const receive = event => {
+      if (event.source !== frame.contentWindow || event.origin !== origin) return;
+      if (event.data?.type === "lo-ready" && bytes.byteLength) {
+        frame.contentWindow.postMessage({ type: "lo-run", id,
+          args: ["--headless", "--norestore", "--convert-to", "pdf:writer_pdf_Export", "--outdir", "/tmp/out", "/tmp/in/document.docx"],
+          files: [{ name: "document.docx", bytes }] }, origin, [bytes]);
+      } else if (event.data?.type === "lo-done" && event.data.id === id) {
+        const pdf = event.data.files?.find(item => item.name === "document.pdf");
+        cleanup();
+        if (pdf?.bytes?.byteLength) resolve(new Blob([pdf.bytes], { type: "application/pdf" }));
+        else reject(new Error("Word conversion failed. Check that the DOCX opens in Word and has no password, then try again."));
+      }
+    };
+    const timeout = setTimeout(() => {
+      cleanup();
+      reject(new Error("The local converter timed out. Check your connection for the engine download and try a smaller file."));
+    }, 180000);
+    window.addEventListener("message", receive);
+    frame.srcdoc = '<canvas id="qtcanvas" hidden></canvas><script src="' + new URL("coop.js", engine).href +
+      '"></script><script src="' + new URL("engine.js", engine).href + '"></script>';
+    document.body.append(frame);
+  });
+  return result;
+}
+
+async function wordToPdf([file], progress) {
+  progress(5);
+  const blob = await renderWordLocally(file);
+  progress(85);
+  const canvas = document.createElement("canvas");
+  try {
+    const pageCount = await withPdfSource(blob, async source => {
+      const page = await source.getPage(1);
+      try { await renderPdfCanvas(page, canvas, 1.4, 1300); }
+      finally { page.cleanup(); }
+      return source.numPages;
+    });
+    return { blob, filename: stem(file) + ".pdf", dlLabel: "Download PDF", pageCount, previewCanvas: canvas };
+  } catch (error) {
+    releaseCanvas(canvas);
+    throw error;
+  }
+}
+
+function wordPdfPreview(result) {
+  const canvas = result.previewCanvas;
+  let pageNumber = 1;
+  const status = h("span", { role: "status" });
+  const previous = h("button", { class: "btn", type: "button" }, "Previous");
+  const next = h("button", { class: "btn", type: "button" }, "Next");
+  function refresh() {
+    previous.disabled = pageNumber === 1;
+    next.disabled = pageNumber === result.pageCount;
+    status.textContent = "Page " + pageNumber + " of " + result.pageCount;
+    canvas.setAttribute("aria-label", "PDF preview, " + status.textContent);
+  }
+  async function turn(offset) {
+    previous.disabled = next.disabled = true;
+    const target = pageNumber + offset;
+    try {
+      await withPdfSource(result.blob, async source => {
+        const page = await source.getPage(target);
+        try { await renderPdfCanvas(page, canvas, 1.4, 1300); }
+        finally { page.cleanup(); }
+      });
+      pageNumber = target;
+      refresh();
+    } catch {
+      refresh();
+      status.textContent = "Could not preview page " + target + ". Try again.";
+    }
+  }
+  previous.onclick = () => turn(-1);
+  next.onclick = () => turn(1);
+  refresh();
+  return h("section", { class: "word-pdf-preview", "aria-label": "PDF preview" },
+    h("h2", {}, "Preview your PDF"), h("div", { class: "actions" }, previous, status, next), canvas);
+}
+
 function pdfWordOptions() {
   wordSettings.language = h("select", { class: "field" }, opt("eng", "English"),
     opt("spa", "Spanish"), opt("fra", "French"), opt("deu", "German"), opt("por", "Portuguese"));
@@ -3435,6 +3543,10 @@ async function photoToMp4([file], progress) {
 
 // Add new tools at the top so the directory can show them in release order.
 const TOOLS = [
+  { id: "word-to-pdf", title: "Word to PDF", group: "pdf", blurb: "Convert Word documents on your device and check the PDF preview before downloading.",
+    accept: WORD_ACCEPT, multiple: false, fileTypes: "DOCX up to 25 MB", action: "Convert and preview",
+    options: () => h("p", { class: "fine" }, "The first conversion downloads about 77 MB of engine files. Your document stays on this device. Missing fonts and complex formatting can affect the result."),
+    process: wordToPdf, previewResult: wordPdfPreview },
   { id: "pdf-to-word", title: "PDF to Word", group: "pdf", blurb: "Convert PDF text and scanned pages into an editable Word document.", accept: PDF_ACCEPT, multiple: false, options: pdfWordOptions, action: "Convert to Word", process: pdfToWord },
   { id: "trim-video", title: "Trim Video", group: "video", blurb: "Drag to select a clip, preview it, and export an MP4 at the original quality.", accept: TRIM_VIDEO_ACCEPT, fileTypes: "MP4 or MOV up to 100 MB", options: trimVideoOptions, onFiles: trimVideoOnFiles, action: "Trim video", process: trimVideo },
   { id: "mov-to-mp4", title: "MOV to MP4", group: "video", blurb: "Convert MOV videos to MP4, preserving compatible video and audio without re-encoding.", accept: MOV_ACCEPT, fileTypes: "MOV up to 100 MB", multiple: false, action: "Convert to MP4", process: convertMov },
@@ -3566,6 +3678,7 @@ function buildHome() {
     "compress-image": "photo picture jpg png webp reduce shrink smaller",
     "resize-image": "photo picture pixels dimensions crop",
     "convert-image": "photo picture jpeg jpg png webp change format",
+    "word-to-pdf": "docx microsoft word document export convert pdf",
     "pdf-to-word": "docx microsoft word editable document scanned ocr",
     "pdf-to-jpg": "pdf jpeg image picture export convert pages",
     "watermark": "stamp label text overlay pdf image photo",
@@ -3659,6 +3772,7 @@ function buildTool(t) {
    SEO: per-route title, description, how-to text, FAQ and FAQ structured data
    ===================================================================== */
 const SEO = {
+ "word-to-pdf": { title: "Convert Word to PDF Privately | Fileroom", desc: "Convert Word documents on your device and check the PDF preview before downloading." },
  "pdf-to-word": { title: "Convert PDF to Word | Fileroom", desc: "Convert PDF text and scanned pages into an editable Word document." },
  "trim-video": {"title":"Trim Video Without Losing Quality | Fileroom","desc":"Drag to select a clip, preview it, and export an MP4 at the original quality."},
  "mov-to-mp4": {"title":"Convert MOV to MP4 | Fileroom","desc":"Convert MOV videos to MP4, preserving compatible video and audio without re-encoding."},
@@ -4000,6 +4114,7 @@ const ICONS = {
   "extract-text": '<path d="M4 8V4h4m8 0h4v4m0 8v4h-4m-8 0H4v-4M8 9h8m-8 3h8m-8 3h5"/>',
   "sign-pdf": '<path d="M4 20h16M5 16l2-5L16 2l5 5-9 9-5 2zm8-11 5 5"/>',
   "jpg-to-pdf": '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5"/><path d="M8 17l3-4 2 2 2-2 2 4z"/>',
+  "word-to-pdf": '<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M13 2v7h7M7 13h10M7 17h10"/>',
   "pdf-to-word": '<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M13 2v7h7M7 13h10M7 17h10"/>',
   "pdf-to-jpg": '<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M13 2v7h7M7 17l3-3 3 3 2-2 2 2"/>',
   "watermark": '<path d="M4 20h16M7 5h10M12 5v12M9 17h6"/>',
