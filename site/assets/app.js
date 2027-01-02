@@ -1248,12 +1248,14 @@ const BG_MODEL_PARTS = [
   ]
 ];
 const BG_EDGE = 1024;
-let backgroundSession, backgroundEdge, backgroundDetail, lastBackgroundMask;
+let backgroundSession, backgroundEdge, backgroundDetail, backgroundShadows, lastBackgroundMask;
 
 function backgroundOptions() {
   backgroundEdge = h("input", { class: "placement-slider", type: "range", min: "0", max: "100", value: "30" });
   backgroundDetail = h("input", { type: "checkbox", checked: "" });
   backgroundDetail.addEventListener("change", () => edited(backgroundDetail));
+  backgroundShadows = h("input", { type: "checkbox" });
+  backgroundShadows.addEventListener("change", () => edited(backgroundShadows));
   const value = h("output", {}, "30%");
   backgroundEdge.addEventListener("input", () => {
     value.textContent = backgroundEdge.value + "%";
@@ -1261,7 +1263,9 @@ function backgroundOptions() {
   });
   return h("div", { class: "opt-stack" },
     h("label", {}, "Edge cleanup ", value, backgroundEdge),
-    h("label", {}, backgroundDetail, " Refine fine edges"),
+    h("label", {}, backgroundDetail, " Refine edges and reduce green fringe"),
+    h("label", {}, backgroundShadows, " Recover dark details"),
+    h("p", { class: "fine" }, "Try dark detail recovery when dark hair or clothing disappears. It runs an extra pass and may also retain nearby shadows."),
     h("p", { class: "fine" }, "Lower it to keep soft edges and fine detail. Raise it to remove faint leftover background."),
     h("p", { class: "fine" }, "The first run downloads about 55 MiB of model and runtime files. Photos are processed on this device."));
 }
@@ -1290,7 +1294,7 @@ function getBackgroundSession() {
   return backgroundSession;
 }
 
-async function inferBackgroundMask(bitmap, session) {
+async function inferBackgroundMask(bitmap, session, brighten = false) {
   const edge = BG_EDGE, area = edge * edge;
   const sample = document.createElement("canvas");
   drawToCanvas(sample, bitmap, edge, edge, "image/jpeg", "#ffffff", false);
@@ -1298,7 +1302,10 @@ async function inferBackgroundMask(bitmap, session) {
   releaseCanvas(sample);
   const data = new Float32Array(3 * area);
   for (let index = 0; index < area; index++) {
-    for (let channel = 0; channel < 3; channel++) data[channel * area + index] = rgba[index * 4 + channel] / 255 - 0.5;
+    for (let channel = 0; channel < 3; channel++) {
+      const value = rgba[index * 4 + channel] / 255;
+      data[channel * area + index] = (brighten ? Math.sqrt(value) : value) - 0.5;
+    }
   }
   const input = new ort.Tensor("float32", data, [1, 3, edge, edge]);
   let outputs;
@@ -1317,7 +1324,53 @@ async function inferBackgroundMask(bitmap, session) {
   }
 }
 
-function refineCutoutMask(bitmap, sample) {
+function nearbyCutoutColors(rgb, alpha, width, height, foreground) {
+  const weighted = document.createElement("canvas"), blurred = document.createElement("canvas");
+  weighted.width = blurred.width = width;
+  weighted.height = blurred.height = height;
+  try {
+    const ctx = weighted.getContext("2d");
+    const pixels = ctx.createImageData(width, height);
+    pixels.data.set(rgb);
+    for (let i = 3; i < rgb.length; i += 4) {
+      const opacity = alpha[i] / 255;
+      const weight = foreground ? (opacity - 0.89) / 0.10 : (0.13 - opacity) / 0.12;
+      pixels.data[i] = 255 * clamp(weight, 0, 1);
+    }
+    ctx.putImageData(pixels, 0, 0);
+    const result = blurred.getContext("2d");
+    result.filter = "blur(9px)";
+    result.drawImage(weighted, 0, 0);
+    return result.getImageData(0, 0, width, height).data;
+  } finally { releaseCanvas(weighted); releaseCanvas(blurred); }
+}
+
+function reduceCutoutFringe(rgb, alpha, refined, width, height, tint) {
+  const fg = nearbyCutoutColors(rgb, alpha, width, height, true);
+  const bg = nearbyCutoutColors(rgb, alpha, width, height, false);
+  const green = (colors, i) => colors[i + 1] - (colors[i] + colors[i + 2]) / 2;
+  const ctx = tint.getContext("2d");
+  const correction = ctx.createImageData(width, height);
+  for (let i = 0; i < rgb.length; i += 4) {
+    const opacity = alpha[i + 3];
+    if (opacity < 7 || opacity > 247 || fg[i + 3] < 4 || bg[i + 3] < 7) continue;
+    const foregroundGreen = green(fg, i);
+    if (green(bg, i) < foregroundGreen + 9) continue;
+    const dr = fg[i] - bg[i], dg = fg[i + 1] - bg[i + 1], db = fg[i + 2] - bg[i + 2];
+    const contrast = dr * dr + dg * dg + db * db;
+    if (contrast < 500) continue;
+    const projected = ((rgb[i] - bg[i]) * dr + (rgb[i + 1] - bg[i + 1]) * dg + (rgb[i + 2] - bg[i + 2]) * db) / contrast;
+    refined[i + 3] = refined[i + 3] * 0.25 + clamp(projected, 0, 1) * 191.25;
+    const excess = clamp(green(rgb, i) - foregroundGreen - 4, 0, 30);
+    correction.data[i] = rgb[i];
+    correction.data[i + 1] = rgb[i + 1] - excess;
+    correction.data[i + 2] = rgb[i + 2];
+    correction.data[i + 3] = 255 * Math.min(0.8, excess / 21);
+  }
+  ctx.putImageData(correction, 0, 0);
+}
+
+function refineCutoutMask(bitmap, sample, tint) {
   const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
   const width = Math.max(1, Math.round(bitmap.width * scale));
   const height = Math.max(1, Math.round(bitmap.height * scale));
@@ -1352,6 +1405,10 @@ function refineCutoutMask(bitmap, sample) {
         refined.data[at + 3] = total / weights;
       }
     }
+    if (tint) {
+      tint.width = width; tint.height = height;
+      reduceCutoutFringe(rgb, alpha, refined.data, width, height, tint);
+    }
     ctx.putImageData(refined, 0, 0);
     return matte;
   } catch (error) {
@@ -1360,9 +1417,10 @@ function refineCutoutMask(bitmap, sample) {
   } finally { releaseCanvas(guide); }
 }
 
-async function exportBackgroundCutout(bitmap, mask, cleanup, refine = true) {
+async function exportBackgroundCutout(bitmap, mask, cleanup, refine = true, despill = false) {
   const sample = document.createElement("canvas"), canvas = document.createElement("canvas");
   let matte = sample;
+  const tint = refine && despill ? document.createElement("canvas") : null;
   try {
     sample.width = sample.height = BG_EDGE;
     const ctx = sample.getContext("2d");
@@ -1370,13 +1428,18 @@ async function exportBackgroundCutout(bitmap, mask, cleanup, refine = true) {
     const floor = cleanup * 0.24, ceiling = 0.96;
     for (let i = 0; i < mask.length; i++) pixels.data[i * 4 + 3] = 255 * clamp((mask[i] - floor) / (ceiling - floor), 0, 1);
     ctx.putImageData(pixels, 0, 0);
-    if (refine) matte = refineCutoutMask(bitmap, sample);
+    if (refine) matte = refineCutoutMask(bitmap, sample, tint);
     drawToCanvas(canvas, bitmap, bitmap.width, bitmap.height, "image/png", "", false);
     const result = canvas.getContext("2d");
+    if (tint) {
+      result.globalCompositeOperation = "source-atop";
+      result.drawImage(tint, 0, 0, canvas.width, canvas.height);
+    }
     result.globalCompositeOperation = "destination-in";
     result.drawImage(matte, 0, 0, canvas.width, canvas.height);
     return await toBlob(canvas, "image/png");
   } finally {
+    if (tint) releaseCanvas(tint);
     if (matte !== sample) releaseCanvas(matte);
     releaseCanvas(sample);
     releaseCanvas(canvas);
@@ -1397,7 +1460,16 @@ async function removeBackgrounds(files, onProgress) {
       mask = await inferBackgroundMask(image, await getBackgroundSession());
       if (single) lastBackgroundMask = { file, mask };
     }
-    const blob = await exportBackgroundCutout(image, mask, cleanup, backgroundDetail.checked);
+    if (backgroundShadows.checked) {
+      let restored = single ? lastBackgroundMask?.restored : null;
+      if (!restored) {
+        const lifted = await inferBackgroundMask(image, await getBackgroundSession(), true);
+        restored = Float32Array.from(mask, (value, i) => Math.max(value, clamp((lifted[i] - 0.05) / 0.65, 0, 1)));
+        if (single) lastBackgroundMask.restored = restored;
+      }
+      mask = restored;
+    }
+    const blob = await exportBackgroundCutout(image, mask, cleanup, backgroundDetail.checked, true);
     firstOriginal ??= file;
     return { blob, name: stem(file) + "-transparent.png" };
   }, "transparent-images");
