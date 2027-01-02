@@ -145,8 +145,12 @@ function createUploader(cfg) {
     cutoutImage.alt = original ? "Original image" : "Image with its background removed";
     await previewImage(cutoutImage, original ? cutoutBefore : cutoutAfter).catch(() => {});
   } }, "Show original");
+  const backdrop = cutoutImage && h("select", { class: "field" },
+    opt("checker", "Checkerboard"), opt("light", "White"), opt("dark", "Dark"));
+  backdrop?.addEventListener("change", () => { cutoutImage.dataset.backdrop = backdrop.value; });
   const cutout = cutoutImage && h("figure", { class: "cutout-result", hidden: "" },
-    cutoutImage, h("figcaption", {}, "Checkerboard areas are transparent in the downloaded PNG."), compare);
+    cutoutImage, h("figcaption", {}, "The preview background is only for checking edges. The PNG stays transparent."),
+    h("div", { class: "actions cutout-controls" }, compare, h("label", {}, "Preview background ", backdrop)));
   const uploader = h("div", { class: "uploader" },
     input, zone, alert, list, optsEl, track, status,
     h("div", { class: "actions" }, run, clear), resultPreview, resultActions, ...(cutout ? [cutout] : []), textResult, workflow);
@@ -1227,7 +1231,7 @@ async function addWatermarks(files, onProgress) {
   }, "watermarked-files", file => isPdfFile(file) ? null : loadImage(file), "files");
 }
 
-/* --- On-device background removal (U²-Netp + ONNX Runtime Web) --- */
+/* --- On-device background removal (ISNet + ONNX Runtime Web) --- */
 const ORT_BASE = assetUrl("background/");
 const BG_MODEL_PARTS = [
   [
@@ -1244,10 +1248,12 @@ const BG_MODEL_PARTS = [
   ]
 ];
 const BG_EDGE = 1024;
-let backgroundSession, backgroundEdge, lastBackgroundMask;
+let backgroundSession, backgroundEdge, backgroundDetail, lastBackgroundMask;
 
 function backgroundOptions() {
   backgroundEdge = h("input", { class: "placement-slider", type: "range", min: "0", max: "100", value: "30" });
+  backgroundDetail = h("input", { type: "checkbox", checked: "" });
+  backgroundDetail.addEventListener("change", () => edited(backgroundDetail));
   const value = h("output", {}, "30%");
   backgroundEdge.addEventListener("input", () => {
     value.textContent = backgroundEdge.value + "%";
@@ -1255,6 +1261,7 @@ function backgroundOptions() {
   });
   return h("div", { class: "opt-stack" },
     h("label", {}, "Edge cleanup ", value, backgroundEdge),
+    h("label", {}, backgroundDetail, " Refine fine edges"),
     h("p", { class: "fine" }, "Lower it to keep soft edges and fine detail. Raise it to remove faint leftover background."),
     h("p", { class: "fine" }, "The first run downloads about 55 MiB of model and runtime files. Photos are processed on this device."));
 }
@@ -1310,8 +1317,52 @@ async function inferBackgroundMask(bitmap, session) {
   }
 }
 
-async function exportBackgroundCutout(bitmap, mask, cleanup) {
+function refineCutoutMask(bitmap, sample) {
+  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+  const matte = document.createElement("canvas"), guide = document.createElement("canvas");
+  matte.width = width; matte.height = height;
+  try {
+    const ctx = matte.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(sample, 0, 0, width, height);
+    const original = ctx.getImageData(0, 0, width, height);
+    const refined = ctx.getImageData(0, 0, width, height);
+    drawToCanvas(guide, bitmap, width, height, "image/png", "", false);
+    const rgb = guide.getContext("2d").getImageData(0, 0, width, height).data;
+    const alpha = original.data;
+    // Pull the matte toward nearby pixels of similar color only around uncertain edges.
+    // Confident foreground and background stay untouched.
+    for (let y = 2; y < height - 2; y++) {
+      for (let x = 2; x < width - 2; x++) {
+        const at = (y * width + x) * 4;
+        const seed = alpha[at + 3];
+        if (seed < 4 || seed > 251) continue;
+        let total = seed * 0.35, weights = 0.35;
+        for (let dy = -2; dy <= 2; dy += 2) {
+          for (let dx = -2; dx <= 2; dx += 2) {
+            if (!dx && !dy) continue;
+            const near = at + (dy * width + dx) * 4;
+            const dr = rgb[at] - rgb[near], dg = rgb[at + 1] - rgb[near + 1], db = rgb[at + 2] - rgb[near + 2];
+            const weight = 1 / (1 + (dr * dr + dg * dg + db * db) / 1800) ** 2;
+            total += weight * alpha[near + 3];
+            weights += weight;
+          }
+        }
+        refined.data[at + 3] = total / weights;
+      }
+    }
+    ctx.putImageData(refined, 0, 0);
+    return matte;
+  } catch (error) {
+    releaseCanvas(matte);
+    throw error;
+  } finally { releaseCanvas(guide); }
+}
+
+async function exportBackgroundCutout(bitmap, mask, cleanup, refine = true) {
   const sample = document.createElement("canvas"), canvas = document.createElement("canvas");
+  let matte = sample;
   try {
     sample.width = sample.height = BG_EDGE;
     const ctx = sample.getContext("2d");
@@ -1319,12 +1370,17 @@ async function exportBackgroundCutout(bitmap, mask, cleanup) {
     const floor = cleanup * 0.24, ceiling = 0.96;
     for (let i = 0; i < mask.length; i++) pixels.data[i * 4 + 3] = 255 * clamp((mask[i] - floor) / (ceiling - floor), 0, 1);
     ctx.putImageData(pixels, 0, 0);
+    if (refine) matte = refineCutoutMask(bitmap, sample);
     drawToCanvas(canvas, bitmap, bitmap.width, bitmap.height, "image/png", "", false);
     const result = canvas.getContext("2d");
     result.globalCompositeOperation = "destination-in";
-    result.drawImage(sample, 0, 0, canvas.width, canvas.height);
+    result.drawImage(matte, 0, 0, canvas.width, canvas.height);
     return await toBlob(canvas, "image/png");
-  } finally { releaseCanvas(sample); releaseCanvas(canvas); }
+  } finally {
+    if (matte !== sample) releaseCanvas(matte);
+    releaseCanvas(sample);
+    releaseCanvas(canvas);
+  }
 }
 
 function backgroundOnFiles(files) {
@@ -1341,7 +1397,7 @@ async function removeBackgrounds(files, onProgress) {
       mask = await inferBackgroundMask(image, await getBackgroundSession());
       if (single) lastBackgroundMask = { file, mask };
     }
-    const blob = await exportBackgroundCutout(image, mask, cleanup);
+    const blob = await exportBackgroundCutout(image, mask, cleanup, backgroundDetail.checked);
     firstOriginal ??= file;
     return { blob, name: stem(file) + "-transparent.png" };
   }, "transparent-images");
