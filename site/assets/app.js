@@ -2163,15 +2163,25 @@ function wordPdfPreview(result) {
 }
 
 function pdfWordOptions() {
+  wordSettings.mode = h("select", { class: "field" }, opt("layout", "Preserve page layout"), opt("editable", "Editable text"));
   wordSettings.language = h("select", { class: "field" }, opt("eng", "English"),
     opt("spa", "Spanish"), opt("fra", "French"), opt("deu", "German"), opt("por", "Portuguese"));
+  const language = h("label", { hidden: "" }, "Scanned page language ", wordSettings.language);
+  const help = h("p", { class: "fine" }, "Keeps fonts, tables, images, and spacing as they appear in the PDF. Each page is an image in Word.");
+  wordSettings.mode.addEventListener("change", () => {
+    const editable = wordSettings.mode.value === "editable";
+    language.hidden = !editable;
+    help.textContent = editable ? "Makes the text editable. Complex layouts, tables, and images can change or be lost."
+      : "Keeps fonts, tables, images, and spacing as they appear in the PDF. Each page is an image in Word.";
+    edited(wordSettings.mode);
+  });
   wordSettings.language.addEventListener("change", () => edited(wordSettings.language));
-  return h("div", { class: "opt-stack" }, h("label", {}, "Scanned page language ", wordSettings.language),
-    h("p", { class: "fine" }, "Exports editable text. Scanned pages use OCR. Images, tables, and the original layout are not preserved."));
+  return h("div", { class: "opt-stack" }, h("label", {}, "Conversion mode ", wordSettings.mode), language, help);
 }
 
 async function pdfToWord(files, progress) {
   await requireLibrary("JSZip");
+  if (wordSettings.mode.value === "layout") return pdfToWordLayout(files[0], progress);
   const pages = await extractText(files, progress, wordSettings);
   if (!pages.some(Boolean)) throw new Error("No readable text was found. Try a clearer PDF or another OCR language.");
   const escapeText = value => value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "")
@@ -2179,22 +2189,73 @@ async function pdfToWord(files, progress) {
   const body = pages.map(page => page.split(/\r?\n/).map(line =>
     '<w:p><w:r><w:t xml:space="preserve">' + escapeText(line) + "</w:t></w:r></w:p>"
   ).join("")).join('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
-  const mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  const blob = await packageWord(new JSZip(), body);
+  const blanks = pages.filter(page => !page).length;
+  return { blob, filename: stem(files[0]) + ".docx", dlLabel: "Download Word file",
+    summary: pages.length + " PDF pages processed" + (blanks ? " · " + blanks + " with no readable text" : "") };
+}
+
+async function pdfToWordLayout(file, progress) {
   const zip = new JSZip();
+  const pages = [], relationships = [];
+  const canvas = document.createElement("canvas");
+  try {
+    await withPdfSource(file, async source => {
+      for (let n = 1; n <= source.numPages; n++) {
+        const page = await source.getPage(n);
+        try {
+          const { width, height } = await renderPdfCanvas(page, canvas, 3, 4200);
+          const scale = Math.min(1, 1584 / Math.max(width, height));
+          const w = Math.round(width * scale * 20), h = Math.round(height * scale * 20);
+          const image = "page-" + n + ".png";
+          zip.file("word/media/" + image, await toBlob(canvas, "image/png"));
+          relationships.push('<Relationship Id="rId' + n + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/' + image + '"/>');
+          pages.push(wordPageImage(n, w, h));
+        } finally { page.cleanup(); }
+        progress(Math.round(n / source.numPages * 92));
+      }
+    });
+  } finally { releaseCanvas(canvas); }
+  zip.file("word/_rels/document.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + relationships.join("") + "</Relationships>");
+  const body = pages.map(({ drawing, section }, i) => i === pages.length - 1
+    ? "<w:p>" + drawing + "</w:p>" + section
+    : "<w:p><w:pPr>" + section + "</w:pPr>" + drawing + "</w:p>").join("");
+  const blob = await packageWord(zip, body, true);
+  return { blob, filename: stem(file) + "-layout.docx", dlLabel: "Download Word file", summary: pages.length + " pages preserved as images" };
+}
+
+function wordPageImage(number, width, height) {
+  const cx = width * 635, cy = height * 635;
+  const extent = ' cx="' + cx + '" cy="' + cy + '"';
+  const section = '<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="' + width + '" w:h="' + height + '"' +
+    (width > height ? ' w:orient="landscape"' : "") +
+    '/><w:pgMar w:top="0" w:right="0" w:bottom="0" w:left="0" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>';
+  const drawing = '<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="0" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">' +
+    '<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionH>' +
+    '<wp:positionV relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent' + extent + '/><wp:wrapNone/>' +
+    '<wp:docPr id="' + number + '" name="PDF page ' + number + '"/><a:graphic>' +
+    '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>' +
+    '<pic:nvPicPr><pic:cNvPr id="0" name="Page ' + number + '"/><pic:cNvPicPr/></pic:nvPicPr>' +
+    '<pic:blipFill><a:blip r:embed="rId' + number + '"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>' +
+    '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext' + extent + '/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>' +
+    "</pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>";
+  return { drawing, section };
+}
+
+async function packageWord(zip, body, images = false) {
+  const mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
   zip.file("[Content_Types].xml",
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    (images ? '<Default Extension="png" ContentType="image/png"/>' : '') +
     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
     '<Override PartName="/word/document.xml" ContentType="' + mime + '.main+xml"/></Types>');
   zip.file("_rels/.rels",
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
     '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
   zip.file("word/document.xml",
-    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>' +
     body + "</w:body></w:document>");
-  const blob = await zip.generateAsync({ type: "blob", mimeType: mime, compression: "DEFLATE" });
-  const blanks = pages.filter(page => !page).length;
-  return { blob, filename: stem(files[0]) + ".docx", dlLabel: "Download Word file",
-    summary: pages.length + " PDF pages processed" + (blanks ? " · " + blanks + " with no readable text" : "") };
+  return zip.generateAsync({ type: "blob", mimeType: mime, compression: "DEFLATE" });
 }
 
 function qrCodeForm() {
@@ -3547,7 +3608,7 @@ const TOOLS = [
     accept: WORD_ACCEPT, multiple: false, fileTypes: "DOCX up to 25 MB", action: "Convert and preview",
     options: () => h("p", { class: "fine" }, "The first conversion downloads about 77 MB of engine files. Your document stays on this device. Missing fonts and complex formatting can affect the result."),
     process: wordToPdf, previewResult: wordPdfPreview },
-  { id: "pdf-to-word", title: "PDF to Word", group: "pdf", blurb: "Convert PDF text and scanned pages into an editable Word document.", accept: PDF_ACCEPT, multiple: false, options: pdfWordOptions, action: "Convert to Word", process: pdfToWord },
+  { id: "pdf-to-word", title: "PDF to Word", group: "pdf", blurb: "Convert PDF to Word with a choice of preserved page layout or editable text.", accept: PDF_ACCEPT, multiple: false, options: pdfWordOptions, action: "Convert to Word", process: pdfToWord },
   { id: "trim-video", title: "Trim Video", group: "video", blurb: "Drag to select a clip, preview it, and export an MP4 at the original quality.", accept: TRIM_VIDEO_ACCEPT, fileTypes: "MP4 or MOV up to 100 MB", options: trimVideoOptions, onFiles: trimVideoOnFiles, action: "Trim video", process: trimVideo },
   { id: "mov-to-mp4", title: "MOV to MP4", group: "video", blurb: "Convert MOV videos to MP4, preserving compatible video and audio without re-encoding.", accept: MOV_ACCEPT, fileTypes: "MOV up to 100 MB", multiple: false, action: "Convert to MP4", process: convertMov },
   { id: "photo-to-mp4", title: "Photo to MP4", group: "video", blurb: "Create a high-quality still video from a HEIC, JPG, PNG, or WebP photo.", accept: HEIC_ACCEPT + "," + IMG_ACCEPT, fileTypes: "HEIC or HEIF up to 50 MB · JPG, PNG or WebP up to 25 MB", multiple: false, options: photoVideoOptions, action: "Create MP4", process: photoToMp4 },
@@ -3773,7 +3834,7 @@ function buildTool(t) {
    ===================================================================== */
 const SEO = {
  "word-to-pdf": { title: "Convert Word to PDF Privately | Fileroom", desc: "Convert Word documents on your device and check the PDF preview before downloading." },
- "pdf-to-word": { title: "Convert PDF to Word | Fileroom", desc: "Convert PDF text and scanned pages into an editable Word document." },
+ "pdf-to-word": { title: "Convert PDF to Word | Fileroom", desc: "Convert PDF to Word with a choice of preserved page layout or editable text." },
  "trim-video": {"title":"Trim Video Without Losing Quality | Fileroom","desc":"Drag to select a clip, preview it, and export an MP4 at the original quality."},
  "mov-to-mp4": {"title":"Convert MOV to MP4 | Fileroom","desc":"Convert MOV videos to MP4, preserving compatible video and audio without re-encoding."},
  "photo-to-mp4": {"title":"Convert HEIC and Photos to MP4 | Fileroom","desc":"Create a high-quality still video from a HEIC, JPG, PNG, or WebP photo."},
